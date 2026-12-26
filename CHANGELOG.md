@@ -17,6 +17,13 @@ Notable changes to pipesix. The wire protocol remains version 5.
   Grafana dashboard in `contrib/grafana/pipesix-dashboard.json`.
 - `make fuzz-frames` libFuzzer target for the frame, handshake, quota-state
   and replay parsers, plus `make fuzz-frames-standalone` for any compiler.
+- `--dry-run` and `--diff` for client and limit edits: both print a line
+  diff; `--dry-run` writes nothing and suppresses audit records, `--diff`
+  applies the change afterwards.
+- Authenticated client version frame (`PIPESIX_FLAG_CLIENT_INFO`) sent
+  once after the handshake. `--status` text, `--status --json`, the JSON
+  API and the dashboard report `client_version` (`unknown` for an older
+  client). Older servers drop the frame and keep the session.
 - CI jobs for the fuzzer and for validating the monitoring files.
 
 ## 2.5.0 — 2026-11-27

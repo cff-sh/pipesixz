@@ -69,6 +69,8 @@ typedef struct {
     int                     active;
     int                     established;
     char                    client_id[CONFIG_MAX_CLIENT_ID];
+    /* Version string from the client's authenticated INFO frame, or empty. */
+    char                    client_version[PIPESIX_CLIENT_VERSION_MAX + 1];
     struct sockaddr_storage addr;
     socklen_t               addr_len;
     uint8_t                 rx_key[PIPESIX_KEY_LEN];
@@ -2017,6 +2019,43 @@ static void *receiver_loop(void *arg)
             continue;
         }
 
+        if ((frame.flags & PIPESIX_FLAG_CLIENT_INFO) != 0) {
+            size_t vlen = frame.payload_len;
+            size_t k;
+            int valid = (vlen > 0 && vlen <= PIPESIX_CLIENT_VERSION_MAX);
+            char version[PIPESIX_CLIENT_VERSION_MAX + 1];
+            char client_id[CONFIG_MAX_CLIENT_ID];
+
+            for (k = 0; valid && k < vlen; k++) {
+                char c = (char)frame.payload[k];
+
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                      (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+                      c == '_' || c == '+')) {
+                    valid = 0;
+                }
+            }
+            if (!valid) {
+                pthread_mutex_unlock(&ctx->lock);
+                stats_add_invalid(&ctx->stats);
+                continue;
+            }
+
+            memcpy(version, frame.payload, vlen);
+            version[vlen] = '\0';
+            snprintf(ctx->sessions[slot].client_version,
+                     sizeof(ctx->sessions[slot].client_version), "%s",
+                     version);
+            snprintf(client_id, sizeof(client_id), "%s",
+                     ctx->sessions[slot].client_id);
+            ctx->sessions[slot].last_seen = time(NULL);
+            pthread_mutex_unlock(&ctx->lock);
+
+            log_info("Client '%s' reported version %s",
+                     client_id[0] != '\0' ? client_id : "?", version);
+            continue;
+        }
+
         if ((frame.flags & PIPESIX_FLAG_QUOTA_REQUEST) != 0) {
             ctx->sessions[slot].quota_requested = 1;
             send_session_quota_state(ctx, &ctx->sessions[slot].addr,
@@ -2593,6 +2632,7 @@ static int server_status(server_context_t *ctx, char *reply, size_t size)
     char ids[SERVER_MAX_CLIENTS][CONFIG_MAX_CLIENT_ID];
     char peers[SERVER_MAX_CLIENTS][96];
     char routes[SERVER_MAX_CLIENTS][INET6_ADDRSTRLEN + 8];
+    char versions[SERVER_MAX_CLIENTS][PIPESIX_CLIENT_VERSION_MAX + 8];
     char limits[SERVER_MAX_CLIENTS][256];
     char period_name[24];
     uint64_t frames[SERVER_MAX_CLIENTS];
@@ -2629,6 +2669,10 @@ static int server_status(server_context_t *ctx, char *reply, size_t size)
                  session->client_id[0] != '\0' ? session->client_id : "?");
         format_peer((const struct sockaddr *)&session->addr,
                     session->addr_len, peers[count], sizeof(peers[count]));
+        snprintf(versions[count], sizeof(versions[count]), "%s",
+                 session->client_version[0] != '\0'
+                     ? session->client_version
+                     : "unknown");
 
         {
             const pipesix_client_cred_t *cred =
@@ -2724,9 +2768,9 @@ static int server_status(server_context_t *ctx, char *reply, size_t size)
 
     for (i = 0; i < count; i++) {
         if (server_control_append(reply, size, &used,
-                                  "  %s from %s rx=%llu B tx=%llu B "
-                                  "frames=%llu idle=%lds route=%s",
-                                  ids[i], peers[i],
+                                  "  %s from %s version=%s rx=%llu B "
+                                  "tx=%llu B frames=%llu idle=%lds route=%s",
+                                  ids[i], peers[i], versions[i],
                                   (unsigned long long)rx_bytes[i],
                                   (unsigned long long)tx_bytes[i],
                                   (unsigned long long)frames[i],
@@ -2789,6 +2833,7 @@ static int server_status_json(server_context_t *ctx, char *reply, size_t size)
     char ids[SERVER_MAX_CLIENTS][CONFIG_MAX_CLIENT_ID];
     char peers[SERVER_MAX_CLIENTS][96];
     char routes[SERVER_MAX_CLIENTS][INET6_ADDRSTRLEN + 12];
+    char versions[SERVER_MAX_CLIENTS][PIPESIX_CLIENT_VERSION_MAX + 8];
     char limits[SERVER_MAX_CLIENTS][256];
     char states[SERVER_MAX_CLIENTS][16];
     int64_t expires_at[SERVER_MAX_CLIENTS];
@@ -2830,6 +2875,10 @@ static int server_status_json(server_context_t *ctx, char *reply, size_t size)
                  session->client_id[0] != '\0' ? session->client_id : "?");
         format_peer((const struct sockaddr *)&session->addr,
                     session->addr_len, peers[count], sizeof(peers[count]));
+        snprintf(versions[count], sizeof(versions[count]), "%s",
+                 session->client_version[0] != '\0'
+                     ? session->client_version
+                     : "unknown");
 
         {
             const pipesix_client_cred_t *cred =
@@ -2936,11 +2985,12 @@ static int server_status_json(server_context_t *ctx, char *reply, size_t size)
         if (server_control_append(
                 reply, size, &used,
                 "%s{\"client_id\":\"%s\",\"peer\":\"%s\","
+                "\"client_version\":\"%s\","
                 "\"rx_bytes\":%llu,\"tx_bytes\":%llu,\"frames\":%llu,"
                 "\"idle_seconds\":%ld,\"route\":%s,\"limits\":%s,"
                 "\"state\":\"%s\",\"expires_at\":%lld,"
                 "\"staged_key\":%s}",
-                i > 0 ? "," : "", ids[i], peers[i],
+                i > 0 ? "," : "", ids[i], peers[i], versions[i],
                 (unsigned long long)rx_bytes[i],
                 (unsigned long long)tx_bytes[i],
                 (unsigned long long)frames[i], idle[i], routes[i],

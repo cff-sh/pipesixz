@@ -75,6 +75,7 @@ static int flags_valid(uint16_t flags, size_t payload_len)
     if ((flags & PIPESIX_FLAG_QUOTA_EXHAUSTED) != 0) controls++;
     if ((flags & PIPESIX_FLAG_QUOTA_REQUEST) != 0) controls++;
     if ((flags & PIPESIX_FLAG_QUOTA_STATE) != 0) controls++;
+    if ((flags & PIPESIX_FLAG_CLIENT_INFO) != 0) controls++;
 
     if (controls > 1) {
         return 0;
@@ -100,6 +101,13 @@ static int flags_valid(uint16_t flags, size_t payload_len)
 
     if ((flags & PIPESIX_FLAG_QUOTA_STATE) != 0) {
         return payload_len == PIPESIX_QUOTA_STATE_LEN;
+    }
+
+    if ((flags & PIPESIX_FLAG_CLIENT_INFO) != 0) {
+        if ((flags & PIPESIX_FLAG_AUTH) == 0) {
+            return 0;
+        }
+        return payload_len > 0 && payload_len <= PIPESIX_CLIENT_VERSION_MAX;
     }
 
     if ((flags & (PIPESIX_FLAG_HANDSHAKE_INIT |

@@ -43,6 +43,10 @@
 #include "platform.h"
 #include "tun.h"
 
+#ifndef PIPESIX_APP_VERSION
+#define PIPESIX_APP_VERSION "dev"
+#endif
+
 #include <errno.h>
 #if !defined(_WIN32)
 #include <netdb.h>
@@ -270,6 +274,21 @@ static int handshake_once(client_context_t *ctx, int timeout_ms)
                  ctx->config->client_id);
         audit_event("handshake", ctx->config->client_id, "",
                     "client session established");
+
+        /*
+         * Tell the relay our version in an authenticated frame. An older
+         * server rejects the unknown flag as one invalid frame and keeps
+         * the session, so this needs no protocol negotiation.
+         */
+        {
+            const char *version = PIPESIX_APP_VERSION;
+
+            if (send_frame(ctx, PIPESIX_FLAG_CLIENT_INFO,
+                           (const uint8_t *)version, strlen(version)) != 0) {
+                log_debug("Cannot send the client version frame: %s",
+                          strerror(errno));
+            }
+        }
         return 0;
     }
 
@@ -894,11 +913,16 @@ static void stop_workers(client_context_t *ctx, pthread_t *forward,
  */
 static int renegotiate(client_context_t *ctx)
 {
+    /*
+     * Reset before the handshake so the version frame sent at the end of
+     * handshake_once() uses the fresh salt and sequence seed of the new
+     * session, not the retired one.
+     */
+    reset_session(ctx);
     if (handshake(ctx) != 0) {
         return -1;
     }
 
-    reset_session(ctx);
     atomic_store(&ctx->last_rx, time(NULL));
     stats_add_rekey(&ctx->stats);
 

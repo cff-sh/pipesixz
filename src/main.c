@@ -295,6 +295,12 @@ static void print_usage(const char *progname)
             "      --schedule-client <id> <HH:MM-HH:MM>\n"
             "                          Allow this client only in that daily\n"
             "                          UTC window; use 'none' to clear it\n"
+            "      --dry-run           Print the diff for a configuration edit\n"
+            "                          and do not write any file\n"
+            "      --diff              Print the diff for a configuration edit,\n"
+            "                          then apply it\n");
+
+    fprintf(stderr,
             "      --rate-in <kbps>    Client-to-server cap for --add-client or\n"
             "                          --set-limit\n"
             "      --rate-out <kbps>   Server-to-client cap for --add-client or\n"
@@ -794,6 +800,391 @@ static int require_cli_role(const pipesix_config_t *config,
     return 0;
 }
 
+/*
+ * Read a whole file into a NUL-terminated buffer.
+ */
+static int read_whole_text(const char *path, char **out, size_t *out_len)
+{
+    FILE *f;
+    long len;
+    char *buf;
+
+    if (path == NULL || out == NULL || out_len == NULL) {
+        return -1;
+    }
+    f = fopen(path, "rb");
+    if (f == NULL) {
+        return -1;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return -1;
+    }
+    len = ftell(f);
+    if (len < 0) {
+        fclose(f);
+        return -1;
+    }
+    rewind(f);
+    buf = (char *)malloc((size_t)len + 1u);
+    if (buf == NULL) {
+        fclose(f);
+        return -1;
+    }
+    if (len > 0 && fread(buf, 1u, (size_t)len, f) != (size_t)len) {
+        free(buf);
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    buf[len] = '\0';
+    *out = buf;
+    *out_len = (size_t)len;
+    return 0;
+}
+
+/*
+ * Write 'data' over 'path', keeping the mode the file had before.
+ */
+static int write_whole_file(const char *path, const char *data, size_t len)
+{
+    struct stat st;
+    int have = (stat(path, &st) == 0) ? 1 : 0;
+    FILE *f = fopen(path, "wb");
+
+    if (f == NULL) {
+        return -1;
+    }
+    if (len > 0 && fwrite(data, 1u, len, f) != len) {
+        fclose(f);
+        return -1;
+    }
+    if (fclose(f) != 0) {
+        return -1;
+    }
+#if !defined(_WIN32)
+    if (have) {
+        (void)chmod(path, st.st_mode & 07777);
+    }
+#endif
+    return 0;
+}
+
+/*
+ * Create a sibling copy of the configuration for a preview run.
+ */
+static int make_temp_copy(const char *path, const char *data, size_t len,
+                          char *tmp, size_t tmp_size)
+{
+    int attempt;
+
+    for (attempt = 0; attempt < 20; attempt++) {
+        FILE *probe;
+        FILE *f;
+
+        if (snprintf(tmp, tmp_size, "%s.dryrun.%lu.%d", path,
+                     (unsigned long)time(NULL), attempt) >= (int)tmp_size) {
+            return -1;
+        }
+        probe = fopen(tmp, "rb");
+        if (probe != NULL) {
+            fclose(probe);
+            continue;
+        }
+        f = fopen(tmp, "wb");
+        if (f == NULL) {
+            return -1;
+        }
+        if (len > 0 && fwrite(data, 1u, len, f) != len) {
+            fclose(f);
+            remove(tmp);
+            return -1;
+        }
+        if (fclose(f) != 0) {
+            remove(tmp);
+            return -1;
+        }
+        return 0;
+    }
+    return -1;
+}
+
+static char *dup_text(const char *s)
+{
+    size_t n = strlen(s) + 1u;
+    char *p = (char *)malloc(n);
+
+    if (p != NULL) {
+        memcpy(p, s, n);
+    }
+    return p;
+}
+
+static int split_text_lines(char *buf, char **lines, int max)
+{
+    char *p = buf;
+    int count = 0;
+
+    while (*p != '\0' && count < max) {
+        char *nl = strchr(p, '\n');
+
+        lines[count++] = p;
+        if (nl == NULL) {
+            break;
+        }
+        *nl = '\0';
+        p = nl + 1;
+    }
+    return count;
+}
+
+/*
+ * Print a small unified-style line diff between two texts.
+ *
+ * Configuration files are short, so a simple LCS table is enough. Only
+ * lines within three lines of a change are printed, plus a '...' line
+ * between separated hunks. If the files are too large for the table,
+ * every old and new line is printed with its prefix instead.
+ */
+static void print_config_diff(const char *path, const char *old_text,
+                              const char *new_text)
+{
+    char *old_buf;
+    char *new_buf;
+    char **old_lines = NULL;
+    char **new_lines = NULL;
+    int n = 0;
+    int m = 0;
+    int i;
+    int j;
+    int k;
+    size_t cells;
+    int *dp = NULL;
+    char *op_kind = NULL;
+    const char **op_line = NULL;
+    int op_count = 0;
+    char *show = NULL;
+    int last = -1;
+
+    if (strcmp(old_text, new_text) == 0) {
+        printf("No changes.\n");
+        return;
+    }
+
+    old_buf = dup_text(old_text);
+    new_buf = dup_text(new_text);
+    old_lines = (char **)malloc(sizeof(*old_lines) * 4096u);
+    new_lines = (char **)malloc(sizeof(*new_lines) * 4096u);
+    if (old_buf == NULL || new_buf == NULL || old_lines == NULL ||
+        new_lines == NULL) {
+        goto done;
+    }
+    n = split_text_lines(old_buf, old_lines, 4096);
+    m = split_text_lines(new_buf, new_lines, 4096);
+
+    cells = (size_t)(n + 1) * (size_t)(m + 1);
+    if (cells > 4000000u) {
+        goto done;
+    }
+    dp = (int *)calloc(cells, sizeof(int));
+    if (dp == NULL) {
+        goto done;
+    }
+    for (i = n - 1; i >= 0; i--) {
+        for (j = m - 1; j >= 0; j--) {
+            size_t at = (size_t)i * (size_t)(m + 1) + (size_t)j;
+
+            if (strcmp(old_lines[i], new_lines[j]) == 0) {
+                dp[at] = dp[(size_t)(i + 1) * (size_t)(m + 1) +
+                            (size_t)(j + 1)] + 1;
+            } else {
+                int a = dp[(size_t)(i + 1) * (size_t)(m + 1) + (size_t)j];
+                int b = dp[(size_t)i * (size_t)(m + 1) + (size_t)(j + 1)];
+
+                dp[at] = (a > b) ? a : b;
+            }
+        }
+    }
+
+    op_kind = (char *)malloc((size_t)(n + m + 1));
+    op_line = (const char **)malloc(sizeof(*op_line) *
+                                    (size_t)(n + m + 1));
+    if (op_kind == NULL || op_line == NULL) {
+        goto done;
+    }
+
+    i = 0;
+    j = 0;
+    while (i < n || j < m) {
+        if (i < n && j < m && strcmp(old_lines[i], new_lines[j]) == 0) {
+            op_kind[op_count] = ' ';
+            op_line[op_count++] = old_lines[i++];
+            j++;
+        } else if (j < m &&
+                   (i >= n ||
+                    dp[(size_t)i * (size_t)(m + 1) + (size_t)(j + 1)] >=
+                        dp[(size_t)(i + 1) * (size_t)(m + 1) + (size_t)j])) {
+            op_kind[op_count] = '+';
+            op_line[op_count++] = new_lines[j++];
+        } else {
+            op_kind[op_count] = '-';
+            op_line[op_count++] = old_lines[i++];
+        }
+    }
+
+    show = (char *)calloc((size_t)op_count + 1u, 1u);
+    if (show == NULL) {
+        goto done;
+    }
+    for (k = 0; k < op_count; k++) {
+        if (op_kind[k] != ' ') {
+            int d;
+
+            for (d = -3; d <= 3; d++) {
+                int at = k + d;
+
+                if (at >= 0 && at < op_count) {
+                    show[at] = 1;
+                }
+            }
+        }
+    }
+
+    printf("--- %s\n+++ %s (proposed)\n", path, path);
+    for (k = 0; k < op_count; k++) {
+        if (show[k] == 0) {
+            continue;
+        }
+        if (last >= 0 && k > last + 1) {
+            printf("...\n");
+        }
+        printf("%c%s\n", op_kind[k], op_line[k]);
+        last = k;
+    }
+    goto done;
+
+done:
+    if (old_buf == NULL || new_buf == NULL || old_lines == NULL ||
+        new_lines == NULL || dp == NULL || op_kind == NULL ||
+        op_line == NULL || show == NULL) {
+        /*
+         * Large or unreadable diff input: still show what changed so a
+         * preview is never empty.
+         */
+        if (old_buf != NULL || new_buf != NULL) {
+            printf("--- %s\n+++ %s (proposed)\n", path, path);
+            if (old_buf != NULL) {
+                char *p = old_buf;
+                while (*p != '\0') {
+                    char *nl = strchr(p, '\n');
+                    if (nl != NULL) *nl = '\0';
+                    printf("-%s\n", p);
+                    if (nl == NULL) break;
+                    p = nl + 1;
+                }
+            }
+            if (new_buf != NULL) {
+                char *p = new_buf;
+                while (*p != '\0') {
+                    char *nl = strchr(p, '\n');
+                    if (nl != NULL) *nl = '\0';
+                    printf("+%s\n", p);
+                    if (nl == NULL) break;
+                    p = nl + 1;
+                }
+            }
+        }
+    }
+    free(show);
+    free(op_line);
+    free(op_kind);
+    free(dp);
+    free(new_lines);
+    free(old_lines);
+    free(new_buf);
+    free(old_buf);
+}
+
+/*
+ * Finish a preview: print the diff, then either keep the original file
+ * (dry run) or copy the edited preview over it (--diff).
+ */
+static int dry_run_finish(const char *original, const char *tmp,
+                          const char *old_text, int apply)
+{
+    char *new_text = NULL;
+    size_t new_len = 0;
+    int rc = 0;
+
+    if (read_whole_text(tmp, &new_text, &new_len) != 0) {
+        fprintf(stderr, "Error: cannot read the preview file '%s'\n", tmp);
+        remove(tmp);
+        return -1;
+    }
+    print_config_diff(original, old_text, new_text);
+    if (apply && write_whole_file(original, new_text, new_len) != 0) {
+        fprintf(stderr, "Error: cannot write '%s'\n", original);
+        rc = -1;
+    }
+    free(new_text);
+    remove(tmp);
+    if (rc == 0 && !apply) {
+        printf("Dry run: no files were changed.\n");
+    }
+    return rc;
+}
+
+static char g_dry_tmp_path[CONFIG_PATH_MAX + 64];
+static int g_dry_tmp_active = 0;
+static char *g_dry_old_text = NULL;
+static char g_dry_original_path[CONFIG_PATH_MAX];
+
+static int copy_path(char *dst, size_t dst_size, const char *src)
+{
+    size_t len = strlen(src);
+
+    if (len + 1u > dst_size) {
+        return -1;
+    }
+    memcpy(dst, src, len + 1u);
+    return 0;
+}
+
+static void dry_temp_cleanup(void)
+{
+    if (g_dry_tmp_active) {
+        remove(g_dry_tmp_path);
+        g_dry_tmp_active = 0;
+    }
+}
+
+/*
+ * Finish one preview edit. Returns -1 on failure, 1 when a dry run should
+ * stop here, and 0 when --diff applied the edit and the caller continues.
+ */
+static int dry_run_step(pipesix_config_t *config, int dry_run)
+{
+    int rc;
+
+    if (g_dry_old_text == NULL) {
+        return 0;
+    }
+    rc = dry_run_finish(g_dry_original_path, g_dry_tmp_path,
+                        g_dry_old_text, !dry_run);
+    g_dry_tmp_active = 0;
+    free(g_dry_old_text);
+    g_dry_old_text = NULL;
+    if (rc != 0) {
+        return -1;
+    }
+    if (dry_run) {
+        return 1;
+    }
+    (void)copy_path(config->config_path, sizeof(config->config_path),
+                    g_dry_original_path);
+    return 0;
+}
+
 int main(int argc, char *argv[])
 {
     static const struct option long_options[] = {
@@ -836,6 +1227,8 @@ int main(int argc, char *argv[])
         { "enable-client", required_argument, NULL, 1032 },
         { "expire-client", required_argument, NULL, 1033 },
         { "schedule-client", required_argument, NULL, 1039 },
+        { "dry-run",   no_argument,       NULL, 1040 },
+        { "diff",      no_argument,       NULL, 1041 },
         { "rate-in",  required_argument, NULL, 1034 },
         { "rate-out", required_argument, NULL, 1035 },
         { "stage-all", no_argument,       NULL, 1036 },
@@ -890,6 +1283,8 @@ int main(int argc, char *argv[])
     const char *expire_when = NULL;
     const char *schedule_client = NULL;
     const char *schedule_window = NULL;
+    int dry_run = 0;
+    int show_diff = 0;
     const char *kick_id = NULL;
     const char *add_client = NULL;
     const char *remove_client = NULL;
@@ -1029,6 +1424,12 @@ int main(int argc, char *argv[])
             case 1039:
                 schedule_client = optarg;
                 schedule_window = argv[optind] != NULL ? argv[optind++] : NULL;
+                break;
+            case 1040:
+                dry_run = 1;
+                break;
+            case 1041:
+                show_diff = 1;
                 break;
             case 1034:
                 rate_in_arg = optarg;
@@ -1273,6 +1674,25 @@ int main(int argc, char *argv[])
         (schedule_window == NULL || schedule_window[0] == '-')) {
         fprintf(stderr, "Error: --schedule-client needs <id> <HH:MM-HH:MM>\n");
         return EXIT_FAILURE;
+    }
+
+    if (dry_run || show_diff) {
+        int supported =
+            (add_client != NULL && export_dir == NULL &&
+             write_client_path == NULL) ||
+            remove_client != NULL || set_limit != NULL ||
+            clear_limit != NULL || disable_client != NULL ||
+            enable_client != NULL || expire_client != NULL ||
+            schedule_client != NULL;
+
+        if (!supported) {
+            fprintf(stderr,
+                    "Error: --dry-run/--diff supports --add-client (without "
+                    "export), --remove-client, --set-limit, --clear-limit, "
+                    "--disable-client, --enable-client, --expire-client and "
+                    "--schedule-client\n");
+            return EXIT_FAILURE;
+        }
     }
 
     if (doctor_only &&
@@ -1521,6 +1941,43 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+    /*
+     * --dry-run and --diff mutate a sibling copy of the configuration.
+     * The edit code validates and rewrites that copy without touching
+     * the real file, then dry_run_finish() prints the difference and
+     * either leaves the original alone or copies the preview over it.
+     */
+    if (dry_run || show_diff) {
+        size_t old_len = 0;
+
+        if (config_path == NULL ||
+            read_whole_text(config_path, &g_dry_old_text, &old_len) != 0) {
+            fprintf(stderr, "Error: cannot read '%s'\n",
+                    config_path != NULL ? config_path : "?");
+            return EXIT_FAILURE;
+        }
+        if (make_temp_copy(config_path, g_dry_old_text, old_len,
+                           g_dry_tmp_path, sizeof(g_dry_tmp_path)) != 0) {
+            fprintf(stderr, "Error: cannot create a preview copy of '%s'\n",
+                    config_path);
+            free(g_dry_old_text);
+            g_dry_old_text = NULL;
+            return EXIT_FAILURE;
+        }
+        (void)copy_path(g_dry_original_path, sizeof(g_dry_original_path),
+                        config_path);
+        g_dry_tmp_active = 1;
+        atexit(dry_temp_cleanup);
+        if (copy_path(config.config_path, sizeof(config.config_path),
+                      g_dry_tmp_path) != 0) {
+            fprintf(stderr, "Error: the preview path is too long\n");
+            return EXIT_FAILURE;
+        }
+        if (dry_run) {
+            audit_set_dry_run(1);
+        }
+    }
+
     if (stage_all || promote_all || abort_all) {
         char reply[1024];
         int changed = 0;
@@ -1742,6 +2199,17 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
+        if (dry_run || show_diff) {
+            int drc = dry_run_step(&config, dry_run);
+
+            if (drc < 0) {
+                return EXIT_FAILURE;
+            }
+            if (drc > 0) {
+                return EXIT_SUCCESS;
+            }
+        }
+
         if (control_request(config_path, "reload", reply, sizeof(reply)) == 0) {
             printf("Running instance asked to reload.\n");
         } else {
@@ -1903,8 +2371,14 @@ int main(int argc, char *argv[])
                        write_client_path);
             }
 
-            printf("\nSet these on the client host and start it; the key is "
-                   "printed once\nand is not stored anywhere else.\n");
+            if (dry_run) {
+                printf("\nDry run: this key was not saved. Run again without "
+                       "--dry-run to add client '%s'.\n", add_client);
+            } else {
+                printf("\nSet these on the client host and start it; the "
+                       "key is printed once\nand is not stored anywhere "
+                       "else.\n");
+            }
             audit_event("client_added", add_client, "", "route=%s",
                         route != NULL ? route : "none");
         } else {
@@ -1917,6 +2391,17 @@ int main(int argc, char *argv[])
             printf("Removed client '%s' from %s\n", remove_client,
                    config_path);
             audit_event("client_removed", remove_client, "", "removed");
+        }
+
+        if (dry_run || show_diff) {
+            int drc = dry_run_step(&config, dry_run);
+
+            if (drc < 0) {
+                return EXIT_FAILURE;
+            }
+            if (drc > 0) {
+                return EXIT_SUCCESS;
+            }
         }
 
         /*
@@ -1994,6 +2479,17 @@ int main(int argc, char *argv[])
             if (limits->warn_percent > 0) {
                 printf("  warn:  at %llu%% of the quota\n",
                        (unsigned long long)limits->warn_percent);
+            }
+        }
+
+        if (dry_run || show_diff) {
+            int drc = dry_run_step(&config, dry_run);
+
+            if (drc < 0) {
+                return EXIT_FAILURE;
+            }
+            if (drc > 0) {
+                return EXIT_SUCCESS;
             }
         }
 

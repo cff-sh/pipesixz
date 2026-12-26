@@ -470,6 +470,29 @@ static void test_frames(void)
                               PIPESIX_FLAG_SERVER_CLOSING, salt, 14,
                               payload, 1, key) == 0,
           "server-closing frame must be empty");
+
+    /* The client version frame is authenticated and bounded. */
+    frame_len = pipesix_frame_build(frame, sizeof(frame),
+                                    PIPESIX_FLAG_CLIENT_INFO, salt, 15,
+                                    (const uint8_t *)"2.5.0", 5, key);
+    check(frame_len == PIPESIX_HEADER_SIZE + 5u + PIPESIX_AUTH_TAG_SIZE,
+          "client-info frame is sealed");
+    check(pipesix_frame_parse(frame, frame_len, &parsed, key) == PIPESIX_OK &&
+              (parsed.flags & PIPESIX_FLAG_CLIENT_INFO) != 0 &&
+              parsed.payload_len == 5 &&
+              memcmp(parsed.payload, "2.5.0", 5) == 0,
+          "client-info frame parsed");
+    check(pipesix_frame_build(frame, sizeof(frame), PIPESIX_FLAG_CLIENT_INFO,
+                              salt, 16, payload, 0, key) == 0,
+          "client-info with empty payload rejected");
+    check(pipesix_frame_build(frame, sizeof(frame), PIPESIX_FLAG_CLIENT_INFO,
+                              salt, 17, payload, PIPESIX_CLIENT_VERSION_MAX + 1,
+                              key) == 0,
+          "client-info over the version limit rejected");
+    check(pipesix_frame_build(frame, sizeof(frame), PIPESIX_FLAG_CLIENT_INFO,
+                              salt, 18, (const uint8_t *)"2.5.0", 5,
+                              NULL) == 0,
+          "client-info without a key rejected");
 }
 
 /*

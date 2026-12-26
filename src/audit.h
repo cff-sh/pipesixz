@@ -30,6 +30,13 @@ int audit_open(const char *path);
 void audit_close(void);
 
 /*
+ * Suppress audit writes for a dry run. While enabled, audit_open()
+ * closes any open file and succeeds without opening one, so a preview
+ * command never records an event for a change it did not make.
+ */
+void audit_set_dry_run(int enabled);
+
+/*
  * Set the actor for the current thread. The control channel uses this to
  * attribute an administrative request to the peer that made it. Passing
  * NULL or an empty string clears the corresponding field.

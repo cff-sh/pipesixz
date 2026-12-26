@@ -50,6 +50,9 @@
  *                                    reachability probe
  *   PIPESIX_FLAG_PROBE_RESP       - reply to a probe, signed with the
  *                                    same PSK and client nonce
+ *   PIPESIX_FLAG_CLIENT_INFO      - authenticated client version string
+ *                                    sent once after the handshake; older
+ *                                    servers drop it and keep the session
  *
  * The two quota notices are sent inside the session, authenticated with
  * the server-to-client key, so a spoofed datagram cannot fake them.
@@ -112,6 +115,7 @@
 #define PIPESIX_FLAG_QUOTA_STATE     0x0200u
 #define PIPESIX_FLAG_PROBE_REQ       0x0400u
 #define PIPESIX_FLAG_PROBE_RESP      0x0800u
+#define PIPESIX_FLAG_CLIENT_INFO     0x1000u
 #define PIPESIX_FLAG_KNOWN          (PIPESIX_FLAG_AUTH | PIPESIX_FLAG_KEEPALIVE | \
                                      PIPESIX_FLAG_HANDSHAKE_INIT | \
                                      PIPESIX_FLAG_HANDSHAKE_RESP | \
@@ -122,7 +126,11 @@
                                      PIPESIX_FLAG_QUOTA_REQUEST | \
                                      PIPESIX_FLAG_QUOTA_STATE | \
                                      PIPESIX_FLAG_PROBE_REQ | \
-                                     PIPESIX_FLAG_PROBE_RESP)
+                                     PIPESIX_FLAG_PROBE_RESP | \
+                                     PIPESIX_FLAG_CLIENT_INFO)
+
+/* Longest client version string carried by PIPESIX_FLAG_CLIENT_INFO. */
+#define PIPESIX_CLIENT_VERSION_MAX   31
 
 /* Fixed header size on the wire */
 #define PIPESIX_HEADER_SIZE         24

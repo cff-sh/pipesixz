@@ -28,6 +28,12 @@
 
 static pthread_mutex_t audit_lock = PTHREAD_MUTEX_INITIALIZER;
 static int audit_fd = -1;
+static int audit_dry_run;
+
+void audit_set_dry_run(int enabled)
+{
+    audit_dry_run = (enabled != 0);
+}
 
 typedef struct {
     char          user[64];
@@ -49,6 +55,11 @@ static audit_actor_t default_actor;
 int audit_open(const char *path)
 {
     int fd = -1;
+
+    if (audit_dry_run) {
+        audit_close();
+        return 0;
+    }
 
     if (path != NULL && path[0] != '\0') {
         fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_BINARY,
