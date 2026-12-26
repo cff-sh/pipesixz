@@ -591,6 +591,75 @@ static int set_client_disabled(pipesix_config_t *config, const char *value)
     return 0;
 }
 
+/*
+ * Parse "HH:MM-HH:MM" as minutes since midnight UTC. Both ends are
+ * inclusive of their minute; an end equal to the start means the window
+ * covers the whole day. A start greater than the end crosses midnight.
+ */
+static int parse_schedule_window(const char *value, int *start, int *end)
+{
+    int sh, sm, eh, em;
+    int consumed = 0;
+
+    if (value == NULL || start == NULL || end == NULL || value[0] == '\0') {
+        return -1;
+    }
+    if (sscanf(value, "%2d:%2d-%2d:%2d%n", &sh, &sm, &eh, &em,
+               &consumed) != 4 ||
+        consumed != (int)strlen(value)) {
+        return -1;
+    }
+    if (sh < 0 || sh > 23 || eh < 0 || eh > 23 ||
+        sm < 0 || sm > 59 || em < 0 || em > 59) {
+        return -1;
+    }
+    *start = sh * 60 + sm;
+    *end = eh * 60 + em;
+    return 0;
+}
+
+static int set_client_schedule(pipesix_config_t *config, const char *value)
+{
+    pipesix_client_cred_t *cred;
+    char work[CONFIG_MAX_CLIENT_ID + 32];
+    char *id;
+    char *window;
+    size_t len;
+    int start = 0;
+    int end = 0;
+
+    if (value == NULL) return -1;
+    len = strlen(value);
+    if (len == 0 || len >= sizeof(work)) return -1;
+    memcpy(work, value, len + 1);
+
+    id = work;
+    while (isspace((unsigned char)*id)) id++;
+    window = id;
+    while (*window != '\0' && !isspace((unsigned char)*window)) window++;
+    if (*window == '\0') return -1;
+    *window++ = '\0';
+    while (isspace((unsigned char)*window)) window++;
+
+    len = strlen(window);
+    while (len > 0 && isspace((unsigned char)window[len - 1])) {
+        window[--len] = '\0';
+    }
+
+    if (!valid_client_id(id) ||
+        parse_schedule_window(window, &start, &end) != 0) {
+        return -1;
+    }
+
+    cred = (pipesix_client_cred_t *)config_find_client(config, id);
+    if (cred == NULL || cred->has_schedule) return -1;
+
+    cred->has_schedule = 1;
+    cred->schedule_start = start;
+    cred->schedule_end = end;
+    return 0;
+}
+
 static int set_client_expiry(pipesix_config_t *config, const char *value)
 {
     pipesix_client_cred_t *cred;
@@ -1219,6 +1288,9 @@ static int config_set_value(pipesix_config_t *config, const char *key,
     }
     if (strcmp(key, "client_expires") == 0) {
         return set_client_expiry(config, value);
+    }
+    if (strcmp(key, "client_schedule") == 0) {
+        return set_client_schedule(config, value);
     }
     if (strcmp(key, "client_route") == 0) {
         return set_client_route(config, value);
@@ -2885,7 +2957,8 @@ static int line_is_aux_for(const char *line, const char *id)
            line_is_key_for(line, "client_next", id) ||
            line_is_key_for(line, "client_next_file", id) ||
            line_is_key_for(line, "client_disabled", id) ||
-           line_is_key_for(line, "client_expires", id);
+           line_is_key_for(line, "client_expires", id) ||
+           line_is_key_for(line, "client_schedule", id);
 }
 
 static int line_belongs_to_client(const char *line, const char *id)
@@ -3939,6 +4012,60 @@ int config_set_client_expiry(pipesix_config_t *config, const char *id,
     cred = config_find_client(config, id);
     if (cred == NULL || !cred->has_expiry || cred->expires_at != expires) {
         log_error("the expiry for client '%s' was not accepted", id);
+        return -1;
+    }
+    return 0;
+}
+
+int config_set_client_schedule(pipesix_config_t *config, const char *id,
+                               const char *window)
+{
+    const pipesix_client_cred_t *cred;
+    char line[CONFIG_MAX_CLIENT_ID + 40];
+    int start = 0;
+    int end = 0;
+
+    if (config == NULL || id == NULL || config->config_path[0] == '\0') {
+        return -1;
+    }
+    cred = config_find_client(config, id);
+    if (cred == NULL) {
+        log_error("client '%s' is not configured in '%s'", id,
+                  config->config_path);
+        return -1;
+    }
+
+    if (window == NULL || strcasecmp(window, "none") == 0 ||
+        strcasecmp(window, "always") == 0) {
+        if (!cred->has_schedule) {
+            return 0;
+        }
+        if (rewrite_client_aux(config, id, "client_schedule", NULL) != 0) {
+            return -1;
+        }
+        cred = config_find_client(config, id);
+        if (cred == NULL || cred->has_schedule) {
+            log_error("the schedule for client '%s' was not cleared", id);
+            return -1;
+        }
+        return 0;
+    }
+
+    if (parse_schedule_window(window, &start, &end) != 0) {
+        log_error("schedule must be HH:MM-HH:MM in UTC (for example 08:00-22:00)");
+        return -1;
+    }
+    if (snprintf(line, sizeof(line), "client_schedule = %s %s\n", id,
+                 window) >= (int)sizeof(line)) {
+        return -1;
+    }
+    if (rewrite_client_aux(config, id, "client_schedule", line) != 0) {
+        return -1;
+    }
+    cred = config_find_client(config, id);
+    if (cred == NULL || !cred->has_schedule ||
+        cred->schedule_start != start || cred->schedule_end != end) {
+        log_error("the schedule for client '%s' was not accepted", id);
         return -1;
     }
     return 0;

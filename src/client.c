@@ -1121,6 +1121,35 @@ static int client_control_handler(const char *request, char *reply,
     return 0;
 }
 
+/*
+ * JSON API for the metrics endpoint: /api/status on a client.
+ *
+ * Reuses the same formatter as --status --json, then strips the leading
+ * OK line. /api/usage is a server report, so it answers 404 here.
+ */
+static int client_api_json(const char *path, char *out, size_t out_size,
+                           void *arg)
+{
+    client_context_t *ctx = (client_context_t *)arg;
+    int rc;
+
+    if (strcmp(path, "/api/status") != 0) {
+        return -2;
+    }
+
+    rc = client_control_handler("status json", out, out_size, ctx);
+    if (rc != 0 || strncmp(out, "OK\n", 3) != 0) {
+        return -1;
+    }
+
+    {
+        size_t len = strlen(out + 3);
+
+        memmove(out, out + 3, len + 1);
+    }
+    return 0;
+}
+
 int client_start(pipesix_config_t *config)
 {
     tun_device_t tun;
@@ -1221,7 +1250,8 @@ int client_start(pipesix_config_t *config)
     workers_running = 1;
 
     control_set_handler(client_control_handler, &ctx);
-    metrics_start(config, client_metrics_body, client_ready, &ctx);
+    metrics_start(config, client_metrics_body, client_ready, client_api_json,
+                  &ctx);
 
     log_info("Client tunnel ready (crypto=chacha20-poly1305, client_id=%s, "
              "endpoint=%s, keepalive=%ds, peer_timeout=%ds)",
@@ -1284,7 +1314,8 @@ int client_start(pipesix_config_t *config)
                                config->metrics_token) != 0) {
                         metrics_stop();
                         if (metrics_start(config, client_metrics_body,
-                                          client_ready, &ctx) != 0) {
+                                          client_ready, client_api_json,
+                                          &ctx) != 0) {
                             log_warn("The new metrics settings could not "
                                      "be applied");
                         }

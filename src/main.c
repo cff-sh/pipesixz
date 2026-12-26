@@ -292,6 +292,9 @@ static void print_usage(const char *progname)
             "      --expire-client <id> <when>\n"
             "                          Set a YYYY-MM-DD or Unix expiry; use\n"
             "                          'never' to clear it\n"
+            "      --schedule-client <id> <HH:MM-HH:MM>\n"
+            "                          Allow this client only in that daily\n"
+            "                          UTC window; use 'none' to clear it\n"
             "      --rate-in <kbps>    Client-to-server cap for --add-client or\n"
             "                          --set-limit\n"
             "      --rate-out <kbps>   Server-to-client cap for --add-client or\n"
@@ -329,6 +332,7 @@ static void print_usage(const char *progname)
             "  client_next     <id>: <secret> staged rotation key\n"
             "  client_disabled <id> (server, repeatable)\n"
             "  client_expires  <id> YYYY-MM-DD|unix\n"
+            "  client_schedule <id> HH:MM-HH:MM daily UTC window\n"
             "  client_quota    <id> <MiB> per period (server, repeatable)\n"
             "  client_quota_warn <id> <percent> (server, repeatable)\n"
             "  strict_source   Drop data outside the client route (server)\n"
@@ -831,6 +835,7 @@ int main(int argc, char *argv[])
         { "disable-client", required_argument, NULL, 1031 },
         { "enable-client", required_argument, NULL, 1032 },
         { "expire-client", required_argument, NULL, 1033 },
+        { "schedule-client", required_argument, NULL, 1039 },
         { "rate-in",  required_argument, NULL, 1034 },
         { "rate-out", required_argument, NULL, 1035 },
         { "stage-all", no_argument,       NULL, 1036 },
@@ -883,6 +888,8 @@ int main(int argc, char *argv[])
     const char *enable_client = NULL;
     const char *expire_client = NULL;
     const char *expire_when = NULL;
+    const char *schedule_client = NULL;
+    const char *schedule_window = NULL;
     const char *kick_id = NULL;
     const char *add_client = NULL;
     const char *remove_client = NULL;
@@ -1018,6 +1025,10 @@ int main(int argc, char *argv[])
             case 1033:
                 expire_client = optarg;
                 expire_when = argv[optind] != NULL ? argv[optind++] : NULL;
+                break;
+            case 1039:
+                schedule_client = optarg;
+                schedule_window = argv[optind] != NULL ? argv[optind++] : NULL;
                 break;
             case 1034:
                 rate_in_arg = optarg;
@@ -1246,7 +1257,7 @@ int main(int argc, char *argv[])
     if ((stage_key != NULL) + (promote_key != NULL) + (abort_key != NULL) +
             stage_all + promote_all + abort_all +
             (disable_client != NULL) + (enable_client != NULL) +
-            (expire_client != NULL) > 1) {
+            (expire_client != NULL) + (schedule_client != NULL) > 1) {
         fprintf(stderr, "Error: choose one key-rotation, lifecycle or "
                         "fleet command\n");
         return EXIT_FAILURE;
@@ -1258,12 +1269,18 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+    if (schedule_client != NULL &&
+        (schedule_window == NULL || schedule_window[0] == '-')) {
+        fprintf(stderr, "Error: --schedule-client needs <id> <HH:MM-HH:MM>\n");
+        return EXIT_FAILURE;
+    }
+
     if (doctor_only &&
         (stage_key != NULL || promote_key != NULL || abort_key != NULL ||
          stage_all || promote_all || abort_all ||
          disable_client != NULL || enable_client != NULL ||
-         expire_client != NULL || add_client != NULL ||
-         remove_client != NULL || rotate_all)) {
+         expire_client != NULL || schedule_client != NULL ||
+         add_client != NULL || remove_client != NULL || rotate_all)) {
         fprintf(stderr, "Error: --doctor cannot be combined with a "
                         "configuration-changing command\n");
         return EXIT_FAILURE;
@@ -1495,8 +1512,9 @@ int main(int argc, char *argv[])
     if ((rotate_all || stage_all || promote_all || abort_all ||
          stage_key != NULL || promote_key != NULL || abort_key != NULL ||
          disable_client != NULL || enable_client != NULL ||
-         expire_client != NULL || add_client != NULL ||
-         remove_client != NULL || set_limit != NULL || clear_limit != NULL ||
+         expire_client != NULL || schedule_client != NULL ||
+         add_client != NULL || remove_client != NULL ||
+         set_limit != NULL || clear_limit != NULL ||
          export_client != NULL) &&
         require_cli_role(&config, ADMIN_ROLE_ADMIN,
                          "configuration change") != 0) {
@@ -1620,13 +1638,14 @@ int main(int argc, char *argv[])
 
     if (stage_key != NULL || promote_key != NULL || abort_key != NULL ||
         disable_client != NULL || enable_client != NULL ||
-        expire_client != NULL) {
+        expire_client != NULL || schedule_client != NULL) {
         const char *id = stage_key != NULL ? stage_key
                         : promote_key != NULL ? promote_key
                         : abort_key != NULL ? abort_key
                         : disable_client != NULL ? disable_client
                         : enable_client != NULL ? enable_client
-                                                : expire_client;
+                        : expire_client != NULL ? expire_client
+                                                : schedule_client;
         char reply[1024];
         char key[PIPESIX_KEY_LEN * 2 + 1];
         int rc;
@@ -1684,6 +1703,21 @@ int main(int argc, char *argv[])
                 printf("Client '%s' is now enabled.\n", id);
                 audit_event("client_enabled", id, "",
                             "client enabled");
+            }
+        } else if (schedule_client != NULL) {
+            rc = config_set_client_schedule(&config, id, schedule_window);
+            if (rc == 0) {
+                if (strcasecmp(schedule_window, "none") == 0 ||
+                    strcasecmp(schedule_window, "always") == 0) {
+                    printf("Cleared the schedule for client '%s'.\n", id);
+                    audit_event("client_schedule_cleared", id, "",
+                                "schedule cleared");
+                } else {
+                    printf("Client '%s' may connect only during %s UTC "
+                           "each day.\n", id, schedule_window);
+                    audit_event("client_schedule_set", id, "",
+                                "schedule %s UTC", schedule_window);
+                }
             }
         } else {
             rc = config_set_client_expiry(&config, id, expire_when);

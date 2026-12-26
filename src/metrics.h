@@ -56,8 +56,19 @@ typedef int (*metrics_ready_fn)(char *out, size_t out_size, void *arg);
  *   0  the endpoint is running or deliberately disabled
  *  -1  the endpoint was requested but could not be started
  */
+/*
+ * Produce a JSON API body for GET /api/status or /api/usage.
+ *
+ * 'path' is the request path without a query string. Returns 0 on
+ * success with JSON in out, -2 when the path is not supported by this
+ * role (reported as 404), and -1 on any other failure (reported as 500).
+ * The same 'metrics_token' protects these endpoints and /metrics.
+ */
+typedef int (*metrics_api_fn)(const char *path, char *out, size_t out_size,
+                              void *arg);
+
 int metrics_start(const pipesix_config_t *config, metrics_body_fn body,
-                  metrics_ready_fn ready, void *arg);
+                  metrics_ready_fn ready, metrics_api_fn api, void *arg);
 
 /*
  * Stop serving and join the thread.

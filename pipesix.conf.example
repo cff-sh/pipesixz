@@ -115,6 +115,11 @@ secret    = replace-this-with-pipesix-genkey-output
 #client_disabled = client1
 #client_expires = client1 2027-01-01
 #
+# client_schedule: daily UTC access window HH:MM-HH:MM. Outside the window
+# the client is refused and a live session is dropped. A window may cross
+# midnight (22:00-06:00).
+#client_schedule = client1 08:00-22:00
+#
 # client_route: the inner IPv6 prefix each client owns, used to route
 # return traffic. Matching is longest-prefix-first, a bare address means
 # /128, and the line must follow its 'client' line. Two clients may not

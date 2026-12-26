@@ -48,10 +48,10 @@ Client (::2) → pipesix → UDP → VPS pipesix → tun0 → [wg0|netassist] �
 - Server-side key files: `client_secret_file` and `client_next_file` keep
   credentials out of the main configuration; staging writes a mode-0600
   `<path>.next` file, and promotion updates the current key file
-- Client lifecycle controls: `--disable-client`, `--enable-client` and
-  `--expire-client` refuse a client without deleting its route, quota or
-  history; `--usage` and `--status` report `state`, `expires_at` and
-  `staged_key`
+- Client lifecycle controls: `--disable-client`, `--enable-client`,
+  `--expire-client` and `--schedule-client` refuse a client without
+  deleting its route, quota or history; `--usage` and `--status` report
+  `state`, `expires_at` and `staged_key`
 - Side-effect-free `--doctor` probing: verifies DNS, UDP reachability and
   authentication at every relay endpoint without opening a TUN device or
   disturbing a live session
@@ -73,7 +73,8 @@ Client (::2) → pipesix → UDP → VPS pipesix → tun0 → [wg0|netassist] �
   (`--usage --history`), and a client can read its own quota state through
   `--status` instead of only seeing warning notices
 - Periodic statistics and on-demand dumps via SIGUSR1, plus Prometheus
-  metrics over HTTP (`metrics_address`) or `--metrics`
+  metrics, a read-only HTML dashboard and a JSON API over HTTP
+  (`metrics_address`) or `--metrics`
 - Path-MTU feedback: a packet larger than the relay's `tun_mtu` is answered
   with an ICMPv6 Packet Too Big instead of being dropped silently, so the
   client lowers its MTU and the retransmission fits
@@ -180,6 +181,9 @@ sudo systemctl enable --now pipesix
 | `CHANGELOG.md` | Release notes and upgrade guidance |
 | `wg-route64.sh` | Route64 WireGuard setup |
 | `netassist-up.sh` | NetAssist SIT tunnel setup |
+| `contrib/prometheus/pipesix-alerts.yml` | Prometheus alert rules for the exported metrics |
+| `contrib/grafana/pipesix-dashboard.json` | Grafana dashboard for the exported metrics |
+| `tests/fuzz_frames.c` | libFuzzer target for the frame and handshake parsers |
 
 ## Operations
 
@@ -383,6 +387,37 @@ systemd never has to hold the scrape secret:
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9100/healthz
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9100/readyz
 ```
+
+#### Dashboard and JSON API
+
+The same endpoint also serves a read-only HTML dashboard at `GET /` (or
+`/dashboard`) and two JSON endpoints: `/api/status` and, on a server,
+`/api/usage`. Open `http://127.0.0.1:9100/` in a browser. The page asks
+for `metrics_token` once and keeps it in the tab's session storage; the
+shell itself carries no data, so it loads without the token and the API
+calls return `401` until the token is entered. The JSON is the same body
+as `--status --json` and `--usage --json`, so the endpoints work for an
+automation tool as well:
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9100/api/status | jq .sessions
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9100/api/usage  | jq .clients
+```
+
+The API is read-only: it never adds, removes or changes a client. A
+client instance serves `/api/status` only; `/api/usage` and other paths
+answer `404`.
+
+#### Alert rules and dashboard
+
+Example monitoring files live in `contrib/`: `prometheus/pipesix-alerts.yml`
+has alert rules for a down target, handshake and authentication failure
+spikes, ACL drops, throttling, low or empty quotas, a nearly full session
+table, a stalled tunnel and error counters. `grafana/pipesix-dashboard.json`
+has panels for uptime, sessions, handshake failures, traffic, drops,
+throttling, quota use and session idle time. Import the JSON in Grafana
+and select your Prometheus data source; point Prometheus at `/metrics` with
+the bearer token if `metrics_token` is set.
 
 ```bash
 curl -s http://127.0.0.1:9100/metrics | grep pipesix_
@@ -888,6 +923,27 @@ client_expires = alice 2027-01-01
 ```
 
 Both states are reloadable and are recorded in the audit log.
+
+### Time-of-day schedule
+
+`client_schedule` allows a client only during a daily UTC window
+`HH:MM-HH:MM`. A window may cross midnight, so `22:00-06:00` is valid;
+an end equal to the start means the whole day. Outside the window a
+handshake is refused, and a live session is closed on the next scan:
+
+```ini
+client_schedule = alice 08:00-22:00
+```
+
+```bash
+sudo pipesix --schedule-client alice 08:00-22:00 -c /etc/pipesix/pipesix.conf
+sudo pipesix --schedule-client alice none       -c /etc/pipesix/pipesix.conf
+```
+
+The window is checked in UTC, like expiry and quota periods. `--status`
+and `--usage` show `state=off-schedule` while a client is outside it. The
+route, quota and usage history are kept, and the client reconnects on its
+own once the window opens.
 
 ### Rotating a key
 

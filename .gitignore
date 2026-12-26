@@ -7,6 +7,8 @@ dist/
 *.exe
 tests/test_core
 tests/test_control
+tests/fuzz_frames
+tests/fuzz_frames_standalone
 
 # Local secrets and generated configuration
 privatekey

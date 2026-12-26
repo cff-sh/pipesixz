@@ -177,6 +177,30 @@ static int client_index_lookup(const pipesix_config_t *config, const char *id)
     return -1;
 }
 
+/* Non-zero while 'now' is inside the client's daily UTC access window. */
+static int client_schedule_active(const pipesix_client_cred_t *cred,
+                                  time_t now)
+{
+    long secs = (long)(now % 86400);
+    int minute;
+
+    if (!cred->has_schedule) {
+        return 1;
+    }
+    if (secs < 0) {
+        secs += 86400;
+    }
+    minute = (int)(secs / 60);
+    if (cred->schedule_start == cred->schedule_end) {
+        return 1;   /* full-day window */
+    }
+    if (cred->schedule_start < cred->schedule_end) {
+        return minute >= cred->schedule_start && minute < cred->schedule_end;
+    }
+    /* Window crosses midnight, for example 22:00-06:00 UTC. */
+    return minute >= cred->schedule_start || minute < cred->schedule_end;
+}
+
 /* An administrative state check, before authentication or a data frame. */
 static int client_cred_available(const pipesix_client_cred_t *cred,
                                  time_t now)
@@ -185,6 +209,9 @@ static int client_cred_available(const pipesix_client_cred_t *cred,
         return 0;
     }
     if (cred->has_expiry && (int64_t)now >= cred->expires_at) {
+        return 0;
+    }
+    if (cred->has_schedule && !client_schedule_active(cred, now)) {
         return 0;
     }
     return 1;
@@ -1104,11 +1131,17 @@ static void handle_handshake_init(server_context_t *ctx,
                 sizeof(peer_str));
 
     if (!client_cred_available(&cred_copy, time(NULL))) {
+        time_t now = time(NULL);
+        const char *reason = cred_copy.disabled ? "disabled"
+                             : (cred_copy.has_expiry &&
+                                cred_copy.expires_at <= (int64_t)now)
+                                 ? "expired"
+                                 : "outside its schedule";
+
         log_warn("Handshake from %s for client '%s' refused: client is %s",
-                 peer_str, id,
-                 cred_copy.disabled ? "disabled" : "expired");
+                 peer_str, id, reason);
         audit_event("client_refused", id, peer_str, "client is %s",
-                    cred_copy.disabled ? "disabled" : "expired");
+                    reason);
         stats_add_auth_failure(&ctx->stats);
         stats_add_handshake_failure(&ctx->stats);
         return;
@@ -1365,10 +1398,11 @@ static void sessions_expire(server_context_t *ctx, time_t now)
 
         format_peer((const struct sockaddr *)&session->addr, session->addr_len,
                     peer_str, sizeof(peer_str));
-        log_warn("Client '%s' session %s closed: client is disabled or "
-                 "expired", blocked_id[i], peer_str);
+        log_warn("Client '%s' session %s closed: client is disabled, "
+                 "expired or outside its schedule", blocked_id[i], peer_str);
         audit_event("session_blocked", blocked_id[i], peer_str,
-                    "closed because the client is disabled or expired");
+                    "closed because the client is disabled, expired or "
+                    "outside its schedule");
     }
 }
 
@@ -1473,6 +1507,8 @@ typedef struct {
  */
 static int server_metrics_body(char *out, size_t size, void *arg);
 static int server_ready(char *out, size_t size, void *arg);
+static int server_api_json(const char *path, char *out, size_t out_size,
+                           void *arg);
 
 static void reload_config(server_context_t *ctx)
 {
@@ -1539,7 +1575,7 @@ static void reload_config(server_context_t *ctx)
         strcmp(old_metrics_token, ctx->config->metrics_token) != 0) {
         metrics_stop();
         if (metrics_start(ctx->config, server_metrics_body, server_ready,
-                          ctx) != 0) {
+                          server_api_json, ctx) != 0) {
             log_warn("The new metrics settings could not be applied");
         }
     }
@@ -1717,8 +1753,8 @@ static void reload_config(server_context_t *ctx)
     }
 
     for (i = 0; i < blocked_count; i++) {
-        log_warn("Client '%s' is disabled or expired; its session was "
-                 "dropped", blocked_ids[i]);
+        log_warn("Client '%s' is disabled, expired or outside its schedule; "
+                 "its session was dropped", blocked_ids[i]);
         audit_event("session_blocked", blocked_ids[i], "",
                     "session dropped by configuration reload");
     }
@@ -2957,6 +2993,9 @@ static const char *client_state_text(const pipesix_client_cred_t *cred,
     if (cred->has_expiry && cred->expires_at <= (int64_t)now) {
         return "expired";
     }
+    if (cred->has_schedule && !client_schedule_active(cred, now)) {
+        return "off-schedule";
+    }
     return "enabled";
 }
 
@@ -3165,6 +3204,39 @@ static int server_usage(server_context_t *ctx, char *reply, size_t size,
 too_large:
     snprintf(reply, size, "ERR usage is too large to report\n");
     return -1;
+}
+
+/*
+ * JSON API for the metrics endpoint: /api/status and /api/usage.
+ *
+ * Reuses the same formatters as --status --json and --usage --json, then
+ * strips the control channel's leading OK line so the body is one JSON
+ * object. An unknown path answers -2, which the HTTP layer reports as 404.
+ */
+static int server_api_json(const char *path, char *out, size_t out_size,
+                           void *arg)
+{
+    server_context_t *ctx = (server_context_t *)arg;
+    int rc;
+
+    if (strcmp(path, "/api/status") == 0) {
+        rc = server_status_json(ctx, out, out_size);
+    } else if (strcmp(path, "/api/usage") == 0) {
+        rc = server_usage(ctx, out, out_size, USAGE_JSON);
+    } else {
+        return -2;
+    }
+
+    if (rc != 0 || strncmp(out, "OK\n", 3) != 0) {
+        return -1;
+    }
+
+    {
+        size_t len = strlen(out + 3);
+
+        memmove(out, out + 3, len + 1);
+    }
+    return 0;
 }
 
 /*
@@ -3796,7 +3868,8 @@ int server_start(pipesix_config_t *config)
     }
 
     control_set_handler(server_control_handler, &ctx);
-    metrics_start(config, server_metrics_body, server_ready, &ctx);
+    metrics_start(config, server_metrics_body, server_ready, server_api_json,
+                  &ctx);
 
     /*
      * The TUN device, UDP socket and metrics listener are open, so the

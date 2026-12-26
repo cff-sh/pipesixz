@@ -1,0 +1,133 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 0},
+      "id": 1,
+      "title": "Uptime",
+      "type": "stat",
+      "targets": [{"expr": "pipesix_uptime_seconds", "legendFormat": "{{mode}} {{instance}}"}]
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 0},
+      "id": 2,
+      "title": "Active sessions",
+      "type": "stat",
+      "targets": [{"expr": "pipesix_sessions_active", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 0},
+      "id": 3,
+      "title": "Handshake failures (5m)",
+      "type": "stat",
+      "targets": [{"expr": "increase(pipesix_handshake_failures_total[5m])", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 0},
+      "id": 4,
+      "title": "Policy denied (5m)",
+      "type": "stat",
+      "targets": [{"expr": "increase(pipesix_policy_denied_total[5m])", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "Bps"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 5},
+      "id": 5,
+      "title": "Traffic rate",
+      "type": "timeseries",
+      "targets": [
+        {"expr": "rate(pipesix_rx_bytes_total[1m])", "legendFormat": "rx {{mode}} {{instance}}"},
+        {"expr": "rate(pipesix_tx_bytes_total[1m])", "legendFormat": "tx {{mode}} {{instance}}"}
+      ]
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "Bps"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 5},
+      "id": 6,
+      "title": "Traffic rate per client",
+      "type": "timeseries",
+      "targets": [
+        {"expr": "rate(pipesix_session_rx_bytes[1m])", "legendFormat": "rx {{client}}"},
+        {"expr": "rate(pipesix_session_tx_bytes[1m])", "legendFormat": "tx {{client}}"}
+      ]
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 13},
+      "id": 7,
+      "title": "Packets dismissed (5m rate)",
+      "type": "timeseries",
+      "targets": [
+        {"expr": "rate(pipesix_dropped_total[1m])", "legendFormat": "dropped {{instance}}"},
+        {"expr": "rate(pipesix_throttled_total[1m])", "legendFormat": "throttled {{instance}}"},
+        {"expr": "rate(pipesix_policy_denied_total[1m])", "legendFormat": "policy denied {{instance}}"},
+        {"expr": "rate(pipesix_replayed_total[1m])", "legendFormat": "replayed {{instance}}"},
+        {"expr": "rate(pipesix_invalid_total[1m])", "legendFormat": "invalid {{instance}}"}
+      ]
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 13},
+      "id": 8,
+      "title": "Quota remaining per client",
+      "type": "timeseries",
+      "targets": [
+        {"expr": "pipesix_session_quota_remaining_bytes", "legendFormat": "{{client}} remaining"},
+        {"expr": "pipesix_session_quota_limit_bytes", "legendFormat": "{{client}} limit"}
+      ]
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {}, "overrides": []},
+      "gridPos": {"h": 7, "w": 24, "x": 0, "y": 21},
+      "id": 9,
+      "title": "Session idle seconds",
+      "type": "timeseries",
+      "targets": [
+        {"expr": "pipesix_session_idle_seconds", "legendFormat": "{{client}}"}
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["pipesix", "tunnel"],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "label": "Prometheus",
+        "multi": false,
+        "name": "DS_PROMETHEUS",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "type": "datasource"
+      }
+    ]
+  },
+  "time": {"from": "now-1h", "to": "now"},
+  "timezone": "",
+  "title": "pipesix",
+  "uid": "pipesix-overview",
+  "version": 1
+}

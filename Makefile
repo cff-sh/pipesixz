@@ -82,6 +82,14 @@ TEST_CONTROL_SOURCES = tests/test_control.c
 TEST_CONTROL_OBJECTS = $(SRCDIR)/control.o $(SRCDIR)/admin.o \
                        $(SRCDIR)/audit.o $(SRCDIR)/logger.o
 
+# Fuzzing targets for the untrusted-input parsers (frame, handshake,
+# quota state, replay). libFuzzer needs Clang; the standalone driver works
+# with any compiler and feeds every argument as one input file.
+FUZZ_CC             ?= clang
+FUZZ_BIN             = tests/fuzz_frames
+FUZZ_STANDALONE_BIN  = tests/fuzz_frames_standalone
+FUZZ_SOURCES         = tests/fuzz_frames.c $(SRCDIR)/proto.c $(SRCDIR)/crypto.c
+
 # Binary name
 TARGET       = pipesix
 
@@ -148,6 +156,16 @@ $(TEST_CONTROL_BIN): $(TEST_CONTROL_SOURCES) $(TEST_CONTROL_OBJECTS)
 check: $(TEST_BIN) $(TEST_CONTROL_BIN)
 	@./$(TEST_BIN)
 	@./$(TEST_CONTROL_BIN)
+
+.PHONY: fuzz-frames fuzz-frames-standalone
+fuzz-frames: $(FUZZ_SOURCES)
+	$(FUZZ_CC) $(CFLAGS) -fsanitize=fuzzer,address,undefined \
+	    -fno-omit-frame-pointer -o $(FUZZ_BIN) $^ $(LDFLAGS)
+
+fuzz-frames-standalone: $(FUZZ_SOURCES)
+	$(CC) $(CFLAGS) -DPIPESIX_FUZZ_STANDALONE \
+	    -fsanitize=address,undefined -fno-omit-frame-pointer \
+	    -o $(FUZZ_STANDALONE_BIN) $^ $(LDFLAGS)
 
 # Root-only integration coverage: real TUN devices, namespaces, ACLs,
 # expiry, probing, rotation and failback. Kept out of 'check' so the
@@ -230,7 +248,8 @@ clean-windows:
 #
 .PHONY: clean
 clean:
-	rm -f $(OBJECTS) $(TARGET) $(TEST_BIN) $(TEST_CONTROL_BIN) $(WINDOWS_TARGET)
+	rm -f $(OBJECTS) $(TARGET) $(TEST_BIN) $(TEST_CONTROL_BIN) \
+	      $(FUZZ_BIN) $(FUZZ_STANDALONE_BIN) $(WINDOWS_TARGET)
 
 #
 # Clean build artifacts and dependency files.

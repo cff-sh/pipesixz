@@ -41,6 +41,8 @@
  *                      (server mode, repeatable, follows its client line)
  *   client_disabled  - <id> temporarily refuse this client (server)
  *   client_expires   - <id> <YYYY-MM-DD|unix-seconds> expiry (server)
+ *   client_schedule  - <id> <HH:MM-HH:MM> daily UTC access window
+ *                      (server; may cross midnight)
  *   client_rate_limit - <id> <kbit/s> bandwidth cap in both directions
  *                      (server, repeatable)
  *   client_rate_limit_in - <id> <kbit/s> client-to-server cap
@@ -175,6 +177,10 @@ typedef struct {
     int     disabled;
     int     has_expiry;
     int64_t expires_at;
+    /* Daily UTC access window in minutes since midnight, 0..1439. */
+    int     has_schedule;
+    int     schedule_start;
+    int     schedule_end;
 } pipesix_client_cred_t;
 
 /*
@@ -481,6 +487,15 @@ int config_set_client_disabled(pipesix_config_t *config, const char *id,
                                int disabled);
 int config_set_client_expiry(pipesix_config_t *config, const char *id,
                              const char *when);
+
+/*
+ * Set or clear a client's daily UTC access window, 'HH:MM-HH:MM'.
+ * A window that crosses midnight (for example 22:00-06:00) is allowed.
+ * Pass NULL, "none" or "always" to clear it. The client is refused
+ * outside the window and a live session is dropped on the next scan.
+ */
+int config_set_client_schedule(pipesix_config_t *config, const char *id,
+                               const char *window);
 
 /*
  * Allocate the lowest free /64 in 'client_prefix_pool'.

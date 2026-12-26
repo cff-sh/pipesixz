@@ -1,0 +1,122 @@
+# Prometheus alert rules for pipesix.
+#
+# Scrape the relay's metrics endpoint (metrics_address / metrics_port,
+# default /metrics). The job label is assumed to be "pipesix"; adjust the
+# selectors if your scrape config uses another name. When metrics_token is
+# set, configure the scrape job with that bearer token.
+#
+# Load with:
+#   rule_files:
+#     - /etc/prometheus/pipesix-alerts.yml
+groups:
+  - name: pipesix
+    rules:
+      - alert: pipesixDown
+        expr: up{job="pipesix"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "pipesix target {{ $labels.instance }} is down"
+          description: "Prometheus cannot scrape pipesix. Check the service and the metrics endpoint."
+
+      - alert: pipesixRestarted
+        expr: changes(pipesix_uptime_seconds[10m]) > 1 and pipesix_uptime_seconds{mode="server"} < 300
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pipesix restarted recently on {{ $labels.instance }}"
+          description: "Uptime is short and the counter changed recently. Check the logs for a crash or a deployment."
+
+      - alert: pipesixHandshakeFailures
+        expr: increase(pipesix_handshake_failures_total[5m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pipesix handshake failures on {{ $labels.instance }}"
+          description: "More than 10 failed handshakes in 5 minutes. Check client keys and allow_client."
+
+      - alert: pipesixAuthFailures
+        expr: increase(pipesix_auth_failures_total[5m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pipesix authentication failures on {{ $labels.instance }}"
+          description: "Bad handshake MACs or unknown client ids arrived. Check for a wrong key or a scan."
+
+      - alert: pipesixPolicyDenied
+        expr: increase(pipesix_policy_denied_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "pipesix ACL drops on {{ $labels.instance }}"
+          description: "A client is sending traffic blocked by client_allow, client_deny or client_isolation."
+
+      - alert: pipesixThrottled
+        expr: increase(pipesix_throttled_total[10m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pipesix is dropping or throttling traffic on {{ $labels.instance }}"
+          description: "A client hit its rate limit or quota. Check --usage and the client limits."
+
+      - alert: pipesixQuotaLow
+        expr: >
+          max by (client) (
+            pipesix_session_quota_remaining_bytes
+            / pipesix_session_quota_limit_bytes
+          ) < 0.1
+          and pipesix_session_quota_limit_bytes > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pipesix client {{ $labels.client }} is near its quota"
+          description: "Less than 10% of the current period quota remains for client {{ $labels.client }}."
+
+      - alert: pipesixQuotaExhausted
+        expr: >
+          pipesix_session_quota_limit_bytes > 0
+          and pipesix_session_quota_remaining_bytes == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pipesix client {{ $labels.client }} has no quota left"
+          description: "Client {{ $labels.client }} used its whole quota for this period."
+
+      - alert: pipesixSessionCapacity
+        expr: >
+          pipesix_sessions_capacity > 0
+          and pipesix_sessions_active >= pipesix_sessions_capacity * 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pipesix session table almost full on {{ $labels.instance }}"
+          description: "90% or more of the client session slots are in use."
+
+      - alert: pipesixNoTraffic
+        expr: >
+          pipesix_sessions_active > 0
+          and (time() - pipesix_last_rx_timestamp_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pipesix has sessions but no traffic on {{ $labels.instance }}"
+          description: "Sessions are open but no frame arrived for 5 minutes. Check the upstream tunnel and client routes."
+
+      - alert: pipesixErrors
+        expr: increase(pipesix_errors_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pipesix reported errors on {{ $labels.instance }}"
+          description: "Check the pipesix log and the TUN device state."

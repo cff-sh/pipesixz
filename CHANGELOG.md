@@ -2,6 +2,23 @@
 
 Notable changes to pipesix. The wire protocol remains version 5.
 
+## Unreleased
+
+### Added
+
+- Read-only HTML dashboard at `GET /` (or `/dashboard`) on the metrics
+  endpoint, with JSON API endpoints `GET /api/status` and `GET /api/usage`
+  protected by `metrics_token`. The API never changes state.
+- `client_schedule = <id> HH:MM-HH:MM` daily UTC access window for a
+  client, with `--schedule-client <id> <window|none>`. Outside the window
+  handshakes are refused, live sessions are dropped, and `state` reports
+  `off-schedule`.
+- Prometheus alert rules in `contrib/prometheus/pipesix-alerts.yml` and a
+  Grafana dashboard in `contrib/grafana/pipesix-dashboard.json`.
+- `make fuzz-frames` libFuzzer target for the frame, handshake, quota-state
+  and replay parsers, plus `make fuzz-frames-standalone` for any compiler.
+- CI jobs for the fuzzer and for validating the monitoring files.
+
 ## 2.5.0 — 2026-11-27
 
 ### Added
