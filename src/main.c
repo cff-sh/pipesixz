@@ -848,8 +848,10 @@ static int read_whole_text(const char *path, char **out, size_t *out_len)
  */
 static int write_whole_file(const char *path, const char *data, size_t len)
 {
+#if !defined(_WIN32)
     struct stat st;
     int have = (stat(path, &st) == 0) ? 1 : 0;
+#endif
     FILE *f = fopen(path, "wb");
 
     if (f == NULL) {
