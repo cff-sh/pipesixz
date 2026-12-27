@@ -192,6 +192,8 @@ int netconf_parse_dns_list(const char *text,
 
 #if defined(_WIN32)
 
+#define NETCONF_MAX_ADAPTER_NAME 127
+
 static int valid_adapter_name(const char *name)
 {
     size_t i;
@@ -201,7 +203,7 @@ static int valid_adapter_name(const char *name)
         return 0;
     }
     len = strlen(name);
-    if (len == 0 || len > 127) {
+    if (len == 0 || len > NETCONF_MAX_ADAPTER_NAME) {
         return 0;
     }
     for (i = 0; i < len; i++) {
@@ -298,8 +300,10 @@ int netconf_routes_add(const char *ifname, const char *prefix_list)
         char name_arg[160];
         const char *args[8];
 
-        snprintf(prefix_arg, sizeof(prefix_arg), "prefix=%s", prefixes[i]);
-        snprintf(name_arg, sizeof(name_arg), "interface=%s", ifname);
+        snprintf(prefix_arg, sizeof(prefix_arg), "prefix=%.*s",
+                 NETCONF_PREFIX_LEN - 1, prefixes[i]);
+        snprintf(name_arg, sizeof(name_arg), "interface=%.*s",
+                 NETCONF_MAX_ADAPTER_NAME, ifname);
         args[0] = "interface";
         args[1] = "ipv6";
         args[2] = "add";
@@ -339,8 +343,10 @@ int netconf_routes_del(const char *ifname, const char *prefix_list)
         char name_arg[160];
         const char *args[6];
 
-        snprintf(prefix_arg, sizeof(prefix_arg), "prefix=%s", prefixes[i]);
-        snprintf(name_arg, sizeof(name_arg), "interface=%s", ifname);
+        snprintf(prefix_arg, sizeof(prefix_arg), "prefix=%.*s",
+                 NETCONF_PREFIX_LEN - 1, prefixes[i]);
+        snprintf(name_arg, sizeof(name_arg), "interface=%.*s",
+                 NETCONF_MAX_ADAPTER_NAME, ifname);
         args[0] = "interface";
         args[1] = "ipv6";
         args[2] = "delete";
@@ -372,7 +378,8 @@ int netconf_dns_set(const char *ifname, const char *server_list)
         char name_arg[160];
         const char *args[8];
 
-        snprintf(name_arg, sizeof(name_arg), "name=%s", ifname);
+        snprintf(name_arg, sizeof(name_arg), "name=%.*s",
+                 NETCONF_MAX_ADAPTER_NAME, ifname);
         args[0] = "interface";
         args[1] = "ipv6";
         args[2] = "set";
@@ -391,7 +398,8 @@ int netconf_dns_set(const char *ifname, const char *server_list)
         char index_arg[32];
         const char *args[8];
 
-        snprintf(name_arg, sizeof(name_arg), "name=%s", ifname);
+        snprintf(name_arg, sizeof(name_arg), "name=%.*s",
+                 NETCONF_MAX_ADAPTER_NAME, ifname);
         snprintf(index_arg, sizeof(index_arg), "index=%d", i + 1);
         args[0] = "interface";
         args[1] = "ipv6";
@@ -416,7 +424,8 @@ int netconf_dns_clear(const char *ifname)
     if (!valid_adapter_name(ifname)) {
         return -1;
     }
-    snprintf(name_arg, sizeof(name_arg), "name=%s", ifname);
+    snprintf(name_arg, sizeof(name_arg), "name=%.*s",
+             NETCONF_MAX_ADAPTER_NAME, ifname);
     args[0] = "interface";
     args[1] = "ipv6";
     args[2] = "set";
