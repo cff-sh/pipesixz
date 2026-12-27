@@ -13,6 +13,9 @@
 #include <stdint.h>
 #include <time.h>
 
+#define PIPESIX_PACKET_SIZE_BUCKETS       8
+#define PIPESIX_HANDSHAKE_LATENCY_BUCKETS 8
+
 typedef struct {
     _Atomic uint64_t tx_packets;
     _Atomic uint64_t tx_bytes;
@@ -30,6 +33,12 @@ typedef struct {
     _Atomic uint64_t errors;
     _Atomic uint64_t last_rx;
     _Atomic uint64_t last_handshake;
+    _Atomic uint64_t tx_size_hist[PIPESIX_PACKET_SIZE_BUCKETS];
+    _Atomic uint64_t rx_size_hist[PIPESIX_PACKET_SIZE_BUCKETS];
+    _Atomic uint64_t handshake_latency_hist[PIPESIX_HANDSHAKE_LATENCY_BUCKETS];
+    _Atomic uint64_t handshake_latency_count;
+    _Atomic uint64_t handshake_latency_sum_ms;
+    _Atomic uint64_t handshake_latency_last_ms;
     time_t           started;
 } pipesix_stats_t;
 
@@ -59,6 +68,9 @@ void stats_add_auth_failure(pipesix_stats_t *stats);
 
 /* Record one completed handshake and the time it completed. */
 void stats_add_handshake(pipesix_stats_t *stats);
+
+/* Record one completed handshake's measured latency in milliseconds. */
+void stats_add_handshake_latency(pipesix_stats_t *stats, uint64_t millis);
 
 /* Record one handshake attempt that produced no session. */
 void stats_add_handshake_failure(pipesix_stats_t *stats);

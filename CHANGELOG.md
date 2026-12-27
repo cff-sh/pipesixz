@@ -2,7 +2,7 @@
 
 Notable changes to pipesix. The wire protocol remains version 5.
 
-## Unreleased
+## 2.6.0 — 2026-12-27
 
 ### Added
 
@@ -24,7 +24,26 @@ Notable changes to pipesix. The wire protocol remains version 5.
   once after the handshake. `--status` text, `--status --json`, the JSON
   API and the dashboard report `client_version` (`unknown` for an older
   client). Older servers drop the frame and keep the session.
+- Client-side route and DNS automation: `route_auto`, `route_include`,
+  `dns_auto` and `dns_servers` install and remove tunnel routes and
+  resolver settings on startup/shutdown (Linux and Windows DNS; macOS
+  routes).
+- Richer metrics: packet-size and handshake-latency histograms, per-client
+  average throughput and session age gauges, quota-used gauge, and
+  handshake latency fields in status JSON.
 - CI jobs for the fuzzer and for validating the monitoring files.
+
+### Changed
+
+- The version is now `2.6.0`. The wire protocol remains version 5.
+
+### Verification
+
+- `make check`: 596 checks, 0 failures; control-channel tests pass.
+- The network-namespace integration suite passes, including automatic
+  route and DNS setup and cleanup on Linux.
+- CI covers gcc, clang, ASan/UBSan, the network-namespace integration suite
+  and Linux/Windows packaging.
 
 ## 2.5.0 — 2026-11-27
 

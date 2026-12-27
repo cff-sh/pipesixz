@@ -76,6 +76,8 @@ SERVER_LOG=$WORK/server-a.log
 SERVER_B_LOG=$WORK/server-b.log
 CLIENT_LOG=$WORK/client.log
 ALICE_KEY=$WORK/alice.key
+FAKE_BIN=$WORK/fakebin
+RESOLVECTL_LOG=$WORK/resolvectl.log
 
 status_json() {
     "$BIN" --status --json -c "$1" 2>/dev/null
@@ -171,6 +173,17 @@ client_route = alice fd00:1:1::/64
 log_level = debug
 EOF
 
+mkdir -p "$FAKE_BIN"
+cat > "$FAKE_BIN/resolvectl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$PIPESIX_FAKE_RESOLVECTL_LOG"
+case "$1" in
+    dns|domain|revert) exit 0 ;;
+esac
+exit 1
+EOF
+chmod +x "$FAKE_BIN/resolvectl"
+
 cat > "$CLIENT_CONF" <<EOF
 mode = client
 tun_name = psx0
@@ -183,6 +196,10 @@ keepalive = 5
 peer_timeout = 15
 endpoint_failback = on
 endpoint_failback_interval = 2
+route_auto = on
+route_include = fd00:abcd:1::/48
+dns_auto = on
+dns_servers = 2001:db8::53, 2001:db8::54
 log_level = debug
 EOF
 
@@ -198,12 +215,22 @@ wait_for_link "$RELAY_NS" psx0 || die "relay A TUN device did not appear"
 ip -n "$RELAY_NS" -6 route replace fd00:1:1::/64 dev psx0
 
 log "starting client (preferred relay B is down)"
-ip netns exec "$CLIENT_NS" "$BIN" -c "$CLIENT_CONF" >"$CLIENT_LOG" 2>&1 &
+PATH="$FAKE_BIN:$PATH" PIPESIX_FAKE_RESOLVECTL_LOG="$RESOLVECTL_LOG" \
+    ip netns exec "$CLIENT_NS" "$BIN" -c "$CLIENT_CONF" \
+    >"$CLIENT_LOG" 2>&1 &
 CLIENT_PID=$!
 wait_for_control "$CLIENT_CONF" 40 || die "client control socket did not appear"
 wait_for_link "$CLIENT_NS" psx0 || die "client TUN device did not appear"
 ip -n "$CLIENT_NS" -6 route replace fd00:1::/64 dev psx0
 wait_for_active "$SERVER_CONF" 1 40 || die "client did not establish a session on relay A"
+
+log "automatic route and DNS setup"
+ip -n "$CLIENT_NS" -6 route show fd00:abcd:1::/48 | grep -q 'dev psx0' ||
+    die "route_auto did not install the configured prefix"
+grep -q '^dns psx0 2001:db8::53 2001:db8::54$' "$RESOLVECTL_LOG" ||
+    die "dns_auto did not configure the resolver"
+grep -q '^domain psx0 ~\.$' "$RESOLVECTL_LOG" ||
+    die "dns_auto did not route all domains to the tunnel resolver"
 
 log "real TUN traffic"
 ip netns exec "$CLIENT_NS" ping -6 -c 2 -W 3 fd00:1::1 >/dev/null ||
@@ -259,5 +286,15 @@ wait_for_control "$SERVER_B_CONF" || die "relay B control socket did not appear"
 wait_for_link "$RELAY_NS" psx1 || die "relay B TUN device did not appear"
 ip -n "$RELAY_NS" -6 route replace fd00:1:1::/64 dev psx1
 wait_for_active "$SERVER_B_CONF" 1 30 || die "client did not fail back to relay B"
+
+log "automatic route and DNS cleanup"
+kill -TERM "$CLIENT_PID"
+wait "$CLIENT_PID" 2>/dev/null || true
+CLIENT_PID=
+if ip -n "$CLIENT_NS" -6 route show fd00:abcd:1::/48 | grep -q .; then
+    die "route_auto left the configured prefix behind"
+fi
+grep -q '^revert psx0$' "$RESOLVECTL_LOG" ||
+    die "dns_auto did not revert the resolver on shutdown"
 
 log "all network-namespace tests passed"

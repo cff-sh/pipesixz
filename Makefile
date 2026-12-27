@@ -39,7 +39,7 @@ LDFLAGS  ?=
 # 'make VERSION=...', so a release build carries the tag it was cut from
 # instead of whatever number the source happened to have last year.
 #
-VERSION  ?= 2.5.0
+VERSION  ?= 2.6.0
 
 # Installation paths
 PREFIX      ?= /usr/local
@@ -57,6 +57,7 @@ SOURCES      = $(SRCDIR)/main.c \
                $(SRCDIR)/proto.c \
                $(SRCDIR)/policy.c \
                $(SRCDIR)/runtime.c \
+               $(SRCDIR)/netconf.c \
                $(SRCDIR)/stats.c \
                $(SRCDIR)/tun.c \
                $(SRCDIR)/ipv6.c \
@@ -73,7 +74,8 @@ TEST_BIN     = tests/test_core
 TEST_SOURCES = tests/test_core.c
 TEST_OBJECTS = $(SRCDIR)/crypto.o $(SRCDIR)/proto.o \
                $(SRCDIR)/policy.o $(SRCDIR)/config.o $(SRCDIR)/logger.o \
-               $(SRCDIR)/ipv6.o $(SRCDIR)/stats.o
+               $(SRCDIR)/ipv6.o $(SRCDIR)/stats.o \
+               $(SRCDIR)/netconf.o
 
 # The control channel test needs no root: it exercises the socket, not
 # the tunnel.

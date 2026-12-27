@@ -13,6 +13,7 @@
 #include "crypto.h"
 #include "ipv6.h"
 #include "logger.h"
+#include "netconf.h"
 #include "proto.h"
 #include "stats.h"
 
@@ -2201,7 +2202,7 @@ static void test_packet_too_big(void)
 static void test_stats_prometheus(void)
 {
     pipesix_stats_t stats;
-    char body[4096];
+    char body[16384];
 
     stats_init(&stats);
     stats_add_tx(&stats, 100);
@@ -2247,9 +2248,108 @@ static void test_stats_prometheus(void)
           "prometheus reports last_rx as a timestamp");
     check(body[0] != '\0' && body[strlen(body) - 1] == '\n',
           "prometheus body ends with a newline");
+    check(strstr(body, "pipesix_packet_size_bytes_bucket{mode=\"server\","
+                       "direction=\"tx\",le=\"128\"} 1") != NULL,
+          "prometheus exports the tx packet-size histogram");
+    check(strstr(body, "pipesix_packet_size_bytes_bucket{mode=\"server\","
+                       "direction=\"rx\",le=\"+Inf\"} 1") != NULL,
+          "prometheus exports the rx packet-size histogram");
+    check(strstr(body, "pipesix_packet_size_bytes_sum{mode=\"server\","
+                       "direction=\"tx\"} 100") != NULL,
+          "prometheus packet-size histogram sum matches bytes");
+
+    stats_add_handshake_latency(&stats, 12);
+    check(stats_format_prometheus(&stats, "server", body, sizeof(body)) == 0,
+          "prometheus body with handshake latency formats");
+    check(strstr(body, "pipesix_handshake_latency_seconds_count{mode=\""
+                       "server\"} 1") != NULL,
+          "prometheus counts handshake latency samples");
+    check(strstr(body, "pipesix_handshake_latency_seconds_bucket{mode=\""
+                       "server\",le=\"0.025\"} 1") != NULL,
+          "prometheus buckets handshake latency");
 
     check(stats_format_prometheus(&stats, "client", body, 16) != 0,
           "prometheus formatting reports a buffer that is too small");
+}
+
+static void test_client_netconf_config(void)
+{
+    static const char client_conf[] =
+        "mode = client\n"
+        "tun_address = fd00::2/64\n"
+        "remote_address = 203.0.113.1\n"
+        "client_id = alice\n"
+        "secret = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+        "route_auto = on\n"
+        "route_include = 2001:db8:1::/48, fd00::1\n"
+        "dns_auto = on\n"
+        "dns_servers = 2001:db8::53, 2001:db8::54\n";
+    static const char bad_prefix_conf[] =
+        "mode = client\n"
+        "tun_address = fd00::2/64\n"
+        "remote_address = 203.0.113.1\n"
+        "client_id = alice\n"
+        "secret = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+        "route_auto = on\n"
+        "route_include = not-a-prefix\n";
+    static const char missing_dns_conf[] =
+        "mode = client\n"
+        "tun_address = fd00::2/64\n"
+        "remote_address = 203.0.113.1\n"
+        "client_id = alice\n"
+        "secret = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+        "dns_auto = on\n";
+    static const char server_conf[] =
+        "mode = server\n"
+        "tun_address = fd00::1/64\n"
+        "client = alice: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+        "route_auto = on\n";
+    pipesix_config_t config;
+    char path[64];
+    char prefixes[NETCONF_MAX_PREFIXES][NETCONF_PREFIX_LEN];
+    int count = 0;
+
+    check(netconf_parse_prefix_list("2001:db8:1::/48, fd00::1", prefixes,
+                                    NETCONF_MAX_PREFIXES, &count) == 0 &&
+              count == 2 &&
+              strcmp(prefixes[0], "2001:db8:1::/48") == 0 &&
+              strcmp(prefixes[1], "fd00::1/128") == 0,
+          "netconf parses IPv6 prefixes and defaults a bare address to /128");
+    check(netconf_parse_prefix_list("2001:db8::/129", prefixes,
+                                    NETCONF_MAX_PREFIXES, &count) != 0,
+          "netconf rejects an out-of-range prefix length");
+
+    check(write_temp_file(client_conf, path, sizeof(path)) == 0,
+          "write client route/DNS fixture");
+    check(config_load(path, &config) == 0 &&
+              config_validate(&config) == 0,
+          "client route/DNS automation configuration validates");
+    unlink(path);
+    check(config.route_auto == 1 && config.dns_auto == 1,
+          "client route/DNS switches are parsed");
+    check(strcmp(config.route_include, "2001:db8:1::/48, fd00::1") == 0,
+          "client route_include is parsed");
+
+    check(write_temp_file(bad_prefix_conf, path, sizeof(path)) == 0,
+          "write bad prefix fixture");
+    check(config_load(path, &config) == 0 &&
+              config_validate(&config) != 0,
+          "invalid route_include is rejected");
+    unlink(path);
+
+    check(write_temp_file(missing_dns_conf, path, sizeof(path)) == 0,
+          "write dns_auto without servers fixture");
+    check(config_load(path, &config) == 0 &&
+              config_validate(&config) != 0,
+          "dns_auto without dns_servers is rejected");
+    unlink(path);
+
+    check(write_temp_file(server_conf, path, sizeof(path)) == 0,
+          "write server route automation fixture");
+    check(config_load(path, &config) == 0 &&
+              config_validate(&config) != 0,
+          "route automation keys are rejected in server mode");
+    unlink(path);
 }
 
 /*
@@ -2890,6 +2990,7 @@ int main(void)
     test_server_secret_files();
     test_stats_json();
     test_stats_prometheus();
+    test_client_netconf_config();
     test_packet_too_big();
 
     printf("%d checks, %d failure(s)\n", g_checks, g_failures);

@@ -50,6 +50,15 @@
  *   client_quota     - <id> <MiB> bytes per UTC period (server, repeatable)
  *   client_quota_warn - <id> <percent> warn the client at this usage
  *                      (server, repeatable)
+ *   route_auto      - Add the tunnel's IPv6 route(s) on start and remove
+ *                      them on shutdown (client mode, default off)
+ *   route_include   - Comma/space separated IPv6 prefixes to route via
+ *                      the tunnel when route_auto is on (empty = ::/0)
+ *   dns_auto        - Configure the host resolver for the tunnel
+ *                      interface on start and revert it on shutdown
+ *                      (client mode, default off)
+ *   dns_servers     - Comma/space separated IPv6 DNS servers used when
+ *                      dns_auto is on
  *   client_allow     - <id> <prefix> destination allowed for that client
  *                      (server, repeatable; an allow list is closed)
  *   client_deny      - <id> <prefix> destination denied for that client
@@ -127,6 +136,8 @@
 #define CONFIG_MAX_GROUP            64
 #define CONFIG_MAX_INCLUDE_DEPTH    8
 #define CONFIG_MAX_ACL_PREFIXES     8
+#define CONFIG_MAX_ROUTE_LIST       512
+#define CONFIG_MAX_DNS_LIST         256
 
 /*
  * Default Configuration Values
@@ -329,6 +340,12 @@ typedef struct {
     /* Client mode: return to the first endpoint after it recovers. */
     int  endpoint_failback;
     int  endpoint_failback_interval;  /* seconds between preferred probes */
+
+    /* Client mode: automatically install routes and DNS for the TUN. */
+    int  route_auto;
+    char route_include[CONFIG_MAX_ROUTE_LIST];
+    int  dns_auto;
+    char dns_servers[CONFIG_MAX_DNS_LIST];
 
     /*
      * Per-client quota state (server mode). When set, the server restores

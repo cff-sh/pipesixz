@@ -14,6 +14,7 @@
 
 #include "config.h"
 #include "crypto.h"
+#include "netconf.h"
 #include "policy.h"
 
 #if defined(_WIN32)
@@ -1255,6 +1256,19 @@ static int config_set_value(pipesix_config_t *config, const char *key,
         return set_int_range(&config->endpoint_failback_interval, value, 1,
                              86400);
     }
+    if (strcmp(key, "route_auto") == 0) {
+        return set_bool(&config->route_auto, value);
+    }
+    if (strcmp(key, "route_include") == 0) {
+        return copy_string(config->route_include, CONFIG_MAX_ROUTE_LIST,
+                           value);
+    }
+    if (strcmp(key, "dns_auto") == 0) {
+        return set_bool(&config->dns_auto, value);
+    }
+    if (strcmp(key, "dns_servers") == 0) {
+        return copy_string(config->dns_servers, CONFIG_MAX_DNS_LIST, value);
+    }
     if (strcmp(key, "quota_state") == 0) {
         return copy_string(config->quota_state, CONFIG_PATH_MAX, value);
     }
@@ -2029,9 +2043,46 @@ int config_validate(const pipesix_config_t *config)
                       "'usage_history' is only valid in server mode");
             return -1;
         }
+        {
+            char prefixes[NETCONF_MAX_PREFIXES][NETCONF_PREFIX_LEN];
+            char servers[NETCONF_MAX_DNS][NETCONF_ADDR_LEN];
+            int count = 0;
+
+            if (netconf_parse_prefix_list(config->route_include, prefixes,
+                                          NETCONF_MAX_PREFIXES,
+                                          &count) != 0) {
+                log_error("Configuration validation failed: "
+                          "'route_include' has an invalid IPv6 prefix");
+                return -1;
+            }
+            if (config->route_include[0] != '\0' && count == 0) {
+                log_error("Configuration validation failed: "
+                          "'route_include' has no prefixes");
+                return -1;
+            }
+            if (netconf_parse_dns_list(config->dns_servers, servers,
+                                       NETCONF_MAX_DNS, &count) != 0) {
+                log_error("Configuration validation failed: "
+                          "'dns_servers' has an invalid IPv6 address");
+                return -1;
+            }
+            if (config->dns_auto && count == 0) {
+                log_error("Configuration validation failed: "
+                          "'dns_auto' requires at least one 'dns_servers' "
+                          "entry");
+                return -1;
+            }
+        }
     }
 
     if (strcmp(config->mode, "server") == 0) {
+        if (config->route_auto || config->route_include[0] != '\0' ||
+            config->dns_auto || config->dns_servers[0] != '\0') {
+            log_error("Configuration validation failed: "
+                      "'route_auto'/'route_include'/'dns_auto'/"
+                      "'dns_servers' are only valid in client mode");
+            return -1;
+        }
         if (strlen(config->bind_address) == 0) {
             log_error("Configuration validation failed: 'bind_address' is required in server mode");
             return -1;
@@ -2253,6 +2304,16 @@ void config_dump(const pipesix_config_t *config)
         log_info("  endpoint_failback = %s (%d s)",
                  config->endpoint_failback ? "on" : "off",
                  config->endpoint_failback_interval);
+        log_info("  route_auto      = %s%s%s%s",
+                 config->route_auto ? "on" : "off",
+                 config->route_include[0] != '\0' ? " (" : "",
+                 config->route_include[0] != '\0' ? config->route_include : "",
+                 config->route_include[0] != '\0' ? ")" : "");
+        log_info("  dns_auto        = %s%s%s%s",
+                 config->dns_auto ? "on" : "off",
+                 config->dns_servers[0] != '\0' ? " (" : "",
+                 config->dns_servers[0] != '\0' ? config->dns_servers : "",
+                 config->dns_servers[0] != '\0' ? ")" : "");
     }
 
     if (strcmp(config->mode, "server") == 0) {
@@ -2425,6 +2486,15 @@ int config_reload_runtime(pipesix_config_t *config)
                config->control_operator_group) != 0) {
         log_warn("control_* group changes require a restart; the current "
                  "control socket permissions and roles are unchanged");
+    }
+
+    if (fresh.route_auto != config->route_auto ||
+        strcmp(fresh.route_include, config->route_include) != 0 ||
+        fresh.dns_auto != config->dns_auto ||
+        strcmp(fresh.dns_servers, config->dns_servers) != 0) {
+        log_warn("route_auto/route_include/dns_auto/dns_servers changes "
+                 "require a restart; the current routes and DNS settings "
+                 "are unchanged");
     }
 
     config->log_level       = fresh.log_level;

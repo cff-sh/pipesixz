@@ -10,8 +10,18 @@
 #include <stdatomic.h>
 #include <stdio.h>
 
+static const uint64_t s_packet_bounds[PIPESIX_PACKET_SIZE_BUCKETS] = {
+    128u, 256u, 512u, 1024u, 1280u, 1400u, 1500u, 0u
+};
+
+static const uint64_t s_latency_bounds[PIPESIX_HANDSHAKE_LATENCY_BUCKETS] = {
+    1u, 5u, 10u, 25u, 50u, 100u, 250u, 0u
+};
+
 void stats_init(pipesix_stats_t *stats)
 {
+    size_t i;
+
     if (stats == NULL) return;
 
     atomic_store(&stats->tx_packets, 0);
@@ -30,7 +40,29 @@ void stats_init(pipesix_stats_t *stats)
     atomic_store(&stats->errors, 0);
     atomic_store(&stats->last_rx, 0);
     atomic_store(&stats->last_handshake, 0);
+    for (i = 0; i < PIPESIX_PACKET_SIZE_BUCKETS; i++) {
+        atomic_store(&stats->tx_size_hist[i], 0);
+        atomic_store(&stats->rx_size_hist[i], 0);
+    }
+    for (i = 0; i < PIPESIX_HANDSHAKE_LATENCY_BUCKETS; i++) {
+        atomic_store(&stats->handshake_latency_hist[i], 0);
+    }
+    atomic_store(&stats->handshake_latency_count, 0);
+    atomic_store(&stats->handshake_latency_sum_ms, 0);
+    atomic_store(&stats->handshake_latency_last_ms, 0);
     stats->started = time(NULL);
+}
+
+static size_t packet_bucket(size_t bytes)
+{
+    size_t i;
+
+    for (i = 0; i + 1u < PIPESIX_PACKET_SIZE_BUCKETS; i++) {
+        if ((uint64_t)bytes <= s_packet_bounds[i]) {
+            return i;
+        }
+    }
+    return PIPESIX_PACKET_SIZE_BUCKETS - 1u;
 }
 
 void stats_add_tx(pipesix_stats_t *stats, size_t bytes)
@@ -38,6 +70,8 @@ void stats_add_tx(pipesix_stats_t *stats, size_t bytes)
     if (stats == NULL) return;
     atomic_fetch_add_explicit(&stats->tx_packets, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&stats->tx_bytes, (uint64_t)bytes,
+                              memory_order_relaxed);
+    atomic_fetch_add_explicit(&stats->tx_size_hist[packet_bucket(bytes)], 1,
                               memory_order_relaxed);
 }
 
@@ -49,6 +83,8 @@ void stats_add_rx(pipesix_stats_t *stats, size_t bytes)
                               memory_order_relaxed);
     atomic_store_explicit(&stats->last_rx, (uint64_t)time(NULL),
                           memory_order_relaxed);
+    atomic_fetch_add_explicit(&stats->rx_size_hist[packet_bucket(bytes)], 1,
+                              memory_order_relaxed);
 }
 
 void stats_add_dropped(pipesix_stats_t *stats)
@@ -87,6 +123,28 @@ void stats_add_handshake(pipesix_stats_t *stats)
     if (stats == NULL) return;
     atomic_fetch_add_explicit(&stats->handshakes, 1, memory_order_relaxed);
     atomic_store_explicit(&stats->last_handshake, (uint64_t)time(NULL),
+                          memory_order_relaxed);
+}
+
+void stats_add_handshake_latency(pipesix_stats_t *stats, uint64_t millis)
+{
+    size_t bucket = PIPESIX_HANDSHAKE_LATENCY_BUCKETS - 1u;
+    size_t i;
+
+    if (stats == NULL) return;
+    for (i = 0; i + 1u < PIPESIX_HANDSHAKE_LATENCY_BUCKETS; i++) {
+        if (millis <= s_latency_bounds[i]) {
+            bucket = i;
+            break;
+        }
+    }
+    atomic_fetch_add_explicit(&stats->handshake_latency_hist[bucket], 1,
+                              memory_order_relaxed);
+    atomic_fetch_add_explicit(&stats->handshake_latency_count, 1,
+                              memory_order_relaxed);
+    atomic_fetch_add_explicit(&stats->handshake_latency_sum_ms, millis,
+                              memory_order_relaxed);
+    atomic_store_explicit(&stats->handshake_latency_last_ms, millis,
                           memory_order_relaxed);
 }
 
@@ -207,7 +265,9 @@ void stats_format_json(const pipesix_stats_t *stats, const char *role,
              "\"handshake_failures\":%" PRIu64 ",\"rekeys\":%" PRIu64 ","
              "\"replayed\":%" PRIu64 ","
              "\"errors\":%" PRIu64 ",\"last_rx_unix\":%" PRIu64 ","
-             "\"last_handshake_unix\":%" PRIu64 "}",
+             "\"last_handshake_unix\":%" PRIu64 ","
+             "\"handshake_latency_last_ms\":%" PRIu64 ","
+             "\"handshake_latency_avg_ms\":%" PRIu64 "}",
              role, uptime,
              atomic_load_explicit(&stats->tx_packets, memory_order_relaxed),
              atomic_load_explicit(&stats->tx_bytes, memory_order_relaxed),
@@ -227,7 +287,16 @@ void stats_format_json(const pipesix_stats_t *stats, const char *role,
              atomic_load_explicit(&stats->errors, memory_order_relaxed),
              last_rx,
              atomic_load_explicit(&stats->last_handshake,
-                                  memory_order_relaxed));
+                                  memory_order_relaxed),
+             atomic_load_explicit(&stats->handshake_latency_last_ms,
+                                  memory_order_relaxed),
+             (atomic_load_explicit(&stats->handshake_latency_count,
+                                   memory_order_relaxed) > 0)
+                 ? atomic_load_explicit(&stats->handshake_latency_sum_ms,
+                                        memory_order_relaxed) /
+                       atomic_load_explicit(&stats->handshake_latency_count,
+                                            memory_order_relaxed)
+                 : 0u);
 }
 
 /*
@@ -436,6 +505,82 @@ int stats_format_prometheus(const pipesix_stats_t *stats, const char *role,
                  mode,
                  atomic_load_explicit(&stats->last_rx,
                                       memory_order_relaxed));
+
+    {
+        static const char *const le[] = {
+            "128", "256", "512", "1024", "1280", "1400", "1500", "+Inf"
+        };
+        uint64_t cumulative = 0;
+        size_t i;
+
+        PROM_APPEND("# HELP pipesix_packet_size_bytes IPv6 packet payload "
+                     "size distribution.\n"
+                     "# TYPE pipesix_packet_size_bytes histogram\n");
+        for (i = 0; i < PIPESIX_PACKET_SIZE_BUCKETS; i++) {
+            cumulative += atomic_load_explicit(&stats->tx_size_hist[i],
+                                               memory_order_relaxed);
+            PROM_APPEND("pipesix_packet_size_bytes_bucket{mode=\"%s\","
+                        "direction=\"tx\",le=\"%s\"} %" PRIu64 "\n",
+                        mode, le[i], cumulative);
+        }
+        PROM_APPEND("pipesix_packet_size_bytes_sum{mode=\"%s\","
+                    "direction=\"tx\"} %" PRIu64 "\n"
+                    "pipesix_packet_size_bytes_count{mode=\"%s\","
+                    "direction=\"tx\"} %" PRIu64 "\n",
+                    mode,
+                    atomic_load_explicit(&stats->tx_bytes,
+                                         memory_order_relaxed),
+                    mode,
+                    atomic_load_explicit(&stats->tx_packets,
+                                         memory_order_relaxed));
+        cumulative = 0;
+        for (i = 0; i < PIPESIX_PACKET_SIZE_BUCKETS; i++) {
+            cumulative += atomic_load_explicit(&stats->rx_size_hist[i],
+                                               memory_order_relaxed);
+            PROM_APPEND("pipesix_packet_size_bytes_bucket{mode=\"%s\","
+                        "direction=\"rx\",le=\"%s\"} %" PRIu64 "\n",
+                        mode, le[i], cumulative);
+        }
+        PROM_APPEND("pipesix_packet_size_bytes_sum{mode=\"%s\","
+                    "direction=\"rx\"} %" PRIu64 "\n"
+                    "pipesix_packet_size_bytes_count{mode=\"%s\","
+                    "direction=\"rx\"} %" PRIu64 "\n",
+                    mode,
+                    atomic_load_explicit(&stats->rx_bytes,
+                                         memory_order_relaxed),
+                    mode,
+                    atomic_load_explicit(&stats->rx_packets,
+                                         memory_order_relaxed));
+    }
+
+    {
+        static const char *const le[] = {
+            "0.001", "0.005", "0.010", "0.025",
+            "0.050", "0.100", "0.250", "+Inf"
+        };
+        uint64_t cumulative = 0;
+        uint64_t sum_ms = atomic_load_explicit(
+            &stats->handshake_latency_sum_ms, memory_order_relaxed);
+        uint64_t count = atomic_load_explicit(&stats->handshake_latency_count,
+                                              memory_order_relaxed);
+        size_t i;
+
+        PROM_APPEND("# HELP pipesix_handshake_latency_seconds Handshake "
+                     "latency observed by this process.\n"
+                     "# TYPE pipesix_handshake_latency_seconds histogram\n");
+        for (i = 0; i < PIPESIX_HANDSHAKE_LATENCY_BUCKETS; i++) {
+            cumulative += atomic_load_explicit(&stats->handshake_latency_hist[i],
+                                               memory_order_relaxed);
+            PROM_APPEND("pipesix_handshake_latency_seconds_bucket{mode=\"%s\","
+                        "le=\"%s\"} %" PRIu64 "\n",
+                        mode, le[i], cumulative);
+        }
+        PROM_APPEND("pipesix_handshake_latency_seconds_sum{mode=\"%s\"} "
+                    "%.6f\n"
+                    "pipesix_handshake_latency_seconds_count{mode=\"%s\"} "
+                    "%" PRIu64 "\n",
+                    mode, (double)sum_ms / 1000.0, mode, count);
+    }
 
     return 0;
 }

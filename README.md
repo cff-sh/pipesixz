@@ -18,6 +18,10 @@ Client (::2) → pipesix → UDP → VPS pipesix → tun0 → [wg0|netassist] �
 - Multiple concurrent clients per server, each with its own session and
   replay window; return traffic is routed by static per-client inner prefixes
   (`client_route`), longest match first
+- Optional client-side route and DNS automation (`route_auto`,
+  `route_include`, `dns_auto`, `dns_servers`), so a client can install
+  split-tunnel or default routes and its resolver without a separate
+  route-up script
 - Client keepalives, echoed by the server for liveness
 - Automatic client reconnect with DNS re-resolution and backoff when the
   peer goes silent (`peer_timeout`). A relay that shuts down tells each
@@ -301,7 +305,7 @@ uptime: 532s
 tun: tun0 2a01:d0:a33f::1/64
 listen: 0.0.0.0:8899
 sessions: 1 of 64
-  client1 from 203.0.113.5:41622 version=2.5.0 rx=1841 B tx=96 B frames=7 idle=2s route=2a01:d0:a33f::2/128
+  client1 from 203.0.113.5:41622 version=2.6.0 rx=1841 B tx=96 B frames=7 idle=2s route=2a01:d0:a33f::2/128
 stats[server]: uptime=532s tx=7 pkts/336 B rx=9 pkts/672 B dropped=0 throttled=0 invalid=0 auth_fail=0 handshakes=1 handshake_fail=0 rekeys=0 replayed=0 errors=0 last_rx=recent
 ```
 
@@ -460,6 +464,17 @@ scrape also carries `pipesix_session_quota_limit_bytes` and
 `pipesix_session_quota_remaining_bytes`; both are gauges, and the remaining
 figure is the budget for the current period. A client adds
 `pipesix_session_open`.
+
+The scrape also carries a packet-size histogram for both directions
+(`pipesix_packet_size_bytes_bucket{mode,direction,le}` plus `_sum` and
+`_count`) and a handshake-latency histogram
+(`pipesix_handshake_latency_seconds_bucket{mode,le}`, `_sum`, `_count`). A
+server additionally exports per-client average throughput
+(`pipesix_session_rx_bps`, `pipesix_session_tx_bps`), session age
+(`pipesix_session_age_seconds`) and the bytes used so far in the current
+quota period (`pipesix_session_quota_used_bytes`, for clients with a
+quota). JSON status includes `handshake_latency_last_ms` and
+`handshake_latency_avg_ms`.
 
 `pipesix_handshakes_total` counts handshakes that produced a session,
 `pipesix_handshake_failures_total` the attempts that did not (bad key,
@@ -1034,6 +1049,34 @@ without restarting the relay:
 [INFO]   client 'bob' from [2001:db8::7]:51820: 97 frame(s), idle 41s
 ```
 
+### Client route and DNS automation
+
+A client can install its routes and resolver settings on startup and undo
+them on shutdown, instead of running `route-up.sh` by hand:
+
+```ini
+route_auto    = on
+route_include = 2001:db8:100::/48, 2001:db8:200::/48
+dns_auto      = on
+dns_servers   = 2a01:d0::1, 2001:4860:4860::8888
+```
+
+With `route_auto = on`, every prefix in `route_include` is added through
+the client's TUN interface (omitting it adds the default `::/0`), which
+makes split tunneling a list of prefixes instead of a full table: only
+those destinations enter the tunnel. `route_include` accepts bare
+addresses as `/128`. `dns_auto = on` points the host resolver at
+`dns_servers` for the tunnel interface; on Linux it uses `resolvectl`
+(systemd-resolved) with a `resolvconf` fallback, on Windows it uses
+`netsh`, and on macOS routes are automated while DNS must still be set
+manually. Both settings need the same privileges as opening the TUN
+device, run before `user`/`group` drops privileges, and require a restart
+rather than SIGHUP. If a host lacks the tools or permissions, the client
+logs a warning and keeps the tunnel running. Because cleanup runs at
+shutdown after privileges have already been dropped, a client configured
+with `user` or `group` may not be able to remove its routes; remove them
+manually if that happens.
+
 ### MTU and Packet Too Big
 
 `tun_mtu` is the largest packet the relay's TUN device can carry upstream.
@@ -1338,7 +1381,7 @@ only the native compiler):
 ```bash
 ./build.sh                          # host platform
 ./build.sh --all                    # every target whose toolchain exists
-./build.sh --target windows-amd64 --version 2.5.0
+./build.sh --target windows-amd64 --version 2.6.0
 make dist                           # same as ./build.sh --all
 ```
 

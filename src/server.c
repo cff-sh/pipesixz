@@ -82,6 +82,7 @@ typedef struct {
     int                     prefix_len;
     pipesix_replay_t        replay;
     time_t                  last_seen;
+    time_t                  established_at;
     uint64_t                frames;
     uint64_t                rx_bytes;
     uint64_t                tx_bytes;
@@ -1099,6 +1100,7 @@ static void handle_handshake_init(server_context_t *ctx,
     int superseded = 0;
     int had_session = 0;
     int session_count;
+    uint64_t started_ms = policy_now_ms();
 
     if (pipesix_handshake_init_peek(payload, payload_len, id, sizeof(id),
                                     cnonce) != PIPESIX_OK) {
@@ -1218,6 +1220,7 @@ static void handle_handshake_init(server_context_t *ctx,
         snprintf(ctx->sessions[slot].client_id,
                  sizeof(ctx->sessions[slot].client_id), "%s", id);
         ctx->sessions[slot].established = 1;
+        ctx->sessions[slot].established_at = time(NULL);
         ctx->sessions[slot].addr = *peer;
         ctx->sessions[slot].addr_len = peer_len;
         ctx->sessions[slot].frames = 0;
@@ -1315,6 +1318,7 @@ static void handle_handshake_init(server_context_t *ctx,
     }
 
     stats_add_handshake(&ctx->stats);
+    stats_add_handshake_latency(&ctx->stats, policy_now_ms() - started_ms);
     if (had_session || superseded > 0) {
         stats_add_rekey(&ctx->stats);
     }
@@ -2851,7 +2855,7 @@ static int server_status_json(server_context_t *ctx, char *reply, size_t size)
     char tun_name_esc[256];
     char tun_addr_esc[256];
     char bind_esc[256];
-    char stats_json[768];
+    char stats_json[1024];
     time_t now = time(NULL);
     time_t started = ctx->stats.started;
     unsigned long uptime;
@@ -3324,9 +3328,14 @@ static int server_metrics_body(char *out, size_t size, void *arg)
     uint64_t tx_bytes[SERVER_MAX_CLIENTS];
     uint64_t throttled[SERVER_MAX_CLIENTS];
     uint64_t quota_limit[SERVER_MAX_CLIENTS];
+    uint64_t quota_used[SERVER_MAX_CLIENTS];
     uint64_t quota_remaining[SERVER_MAX_CLIENTS];
+    uint64_t rx_bps[SERVER_MAX_CLIENTS];
+    uint64_t tx_bps[SERVER_MAX_CLIENTS];
+    long session_age[SERVER_MAX_CLIENTS];
     long idle[SERVER_MAX_CLIENTS];
     time_t now = time(NULL);
+    int period = policy_period(now, ctx->config->quota_period);
     size_t used;
     int count = 0;
     int i;
@@ -3347,18 +3356,31 @@ static int server_metrics_body(char *out, size_t size, void *arg)
         tx_bytes[count] = session->tx_bytes;
         throttled[count] = session->throttled;
         quota_limit[count] = 0;
+        quota_used[count] = 0;
         quota_remaining[count] = 0;
 
         if (session->policy_index >= 0 &&
             ctx->config->policies[session->policy_index].quota_mib > 0 &&
             session->client_index >= 0) {
             quota_limit[count] = ctx->quotas[session->client_index].limit;
+            quota_used[count] = policy_quota_used(
+                &ctx->quotas[session->client_index], period);
             quota_remaining[count] = policy_quota_remaining(
-                &ctx->quotas[session->client_index],
-                policy_period(now, ctx->config->quota_period));
+                &ctx->quotas[session->client_index], period);
         }
 
         idle[count] = (long)(now - session->last_seen);
+        if (session->established_at > 0 && now > session->established_at) {
+            uint64_t age = (uint64_t)(now - session->established_at);
+
+            session_age[count] = (long)age;
+            rx_bps[count] = (session->rx_bytes * 8u) / age;
+            tx_bps[count] = (session->tx_bytes * 8u) / age;
+        } else {
+            session_age[count] = 0;
+            rx_bps[count] = 0;
+            tx_bps[count] = 0;
+        }
         count++;
     }
 
@@ -3403,7 +3425,20 @@ static int server_metrics_body(char *out, size_t size, void *arg)
             "# HELP pipesix_session_quota_remaining_bytes Bytes left in one "
             "client's quota for the current period. Only exported for "
             "clients with a quota.\n"
-            "# TYPE pipesix_session_quota_remaining_bytes gauge\n") != 0) {
+            "# TYPE pipesix_session_quota_remaining_bytes gauge\n"
+            "# HELP pipesix_session_quota_used_bytes Bytes one client has "
+            "used in the current quota period. Only exported for clients "
+            "with a quota.\n"
+            "# TYPE pipesix_session_quota_used_bytes gauge\n"
+            "# HELP pipesix_session_rx_bps Average bits per second received "
+            "from one client since its session started.\n"
+            "# TYPE pipesix_session_rx_bps gauge\n"
+            "# HELP pipesix_session_tx_bps Average bits per second sent to "
+            "one client since its session started.\n"
+            "# TYPE pipesix_session_tx_bps gauge\n"
+            "# HELP pipesix_session_age_seconds Seconds since one client's "
+            "current session was established.\n"
+            "# TYPE pipesix_session_age_seconds gauge\n") != 0) {
         return -1;
     }
 
@@ -3419,9 +3454,11 @@ static int server_metrics_body(char *out, size_t size, void *arg)
             server_control_append(
                 out, size, &used,
                 "pipesix_session_quota_limit_bytes{client=\"%s\"} %llu\n"
+                "pipesix_session_quota_used_bytes{client=\"%s\"} %llu\n"
                 "pipesix_session_quota_remaining_bytes{client=\"%s\"} "
                 "%llu\n",
                 ids[i], (unsigned long long)quota_limit[i],
+                ids[i], (unsigned long long)quota_used[i],
                 ids[i], (unsigned long long)quota_remaining[i]) != 0) {
             return -1;
         }
@@ -3431,11 +3468,17 @@ static int server_metrics_body(char *out, size_t size, void *arg)
                 "pipesix_session_rx_bytes{client=\"%s\"} %llu\n"
                 "pipesix_session_tx_bytes{client=\"%s\"} %llu\n"
                 "pipesix_session_frames{client=\"%s\"} %llu\n"
-                "pipesix_session_idle_seconds{client=\"%s\"} %ld\n",
+                "pipesix_session_idle_seconds{client=\"%s\"} %ld\n"
+                "pipesix_session_rx_bps{client=\"%s\"} %llu\n"
+                "pipesix_session_tx_bps{client=\"%s\"} %llu\n"
+                "pipesix_session_age_seconds{client=\"%s\"} %ld\n",
                 ids[i], (unsigned long long)rx_bytes[i],
                 ids[i], (unsigned long long)tx_bytes[i],
                 ids[i], (unsigned long long)frames[i],
-                ids[i], idle[i]) != 0) {
+                ids[i], idle[i],
+                ids[i], (unsigned long long)rx_bps[i],
+                ids[i], (unsigned long long)tx_bps[i],
+                ids[i], session_age[i]) != 0) {
             return -1;
         }
     }

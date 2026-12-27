@@ -220,6 +220,20 @@ stats_interval  = 60
 # endpoint_failback_interval = 60
 #
 #endpoint_failback = off
+#
+# Client-side route and DNS automation. Off by default, matching the
+# route-up.sh workflow. When route_auto is on, the client adds the listed
+# IPv6 prefixes (or ::/0 when route_include is empty) via the TUN on
+# startup and removes them on shutdown. dns_auto configures the host
+# resolver for the TUN interface using dns_servers (Linux resolvectl or
+# resolvconf, Windows netsh) and reverts it on shutdown. On macOS routes
+# are automated but DNS must be configured manually. Both need the
+# privileges the TUN setup needs, and changes require a restart.
+#
+#route_auto    = off
+#route_include = ::/0, 2001:db8:100::/48
+#dns_auto      = off
+#dns_servers   = 2a01:d0::1, 2001:4860:4860::8888
 
 # ---------------------------------------------------------------------------
 # Prometheus Metrics

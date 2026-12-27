@@ -355,7 +355,12 @@ static void print_usage(const char *progname)
             "  control_admin_group  Members with full administrative rights\n"
             "  control_operator_group  Members allowed to kick and reload\n"
             "  endpoint_failback on | off (client, default off)\n"
-            "  endpoint_failback_interval Seconds between preferred probes\n");
+            "  endpoint_failback_interval Seconds between preferred probes\n"
+            "  route_auto      Add tunnel routes automatically (client, default off)\n"
+            "  route_include   Comma/space separated IPv6 prefixes to route\n"
+            "                  (empty with route_auto = ::/0)\n"
+            "  dns_auto        Configure host DNS for the tunnel (client, default off)\n"
+            "  dns_servers     Comma/space separated IPv6 DNS servers\n");
 
     fprintf(stderr,
             "  keepalive       Client keepalive seconds (default: 20, 0 = off)\n"

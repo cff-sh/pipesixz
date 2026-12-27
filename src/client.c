@@ -36,6 +36,7 @@
 #include "ipv6.h"
 #include "logger.h"
 #include "metrics.h"
+#include "netconf.h"
 #include "policy.h"
 #include "proto.h"
 #include "runtime.h"
@@ -180,6 +181,7 @@ static int handshake_once(client_context_t *ctx, int timeout_ms)
     size_t body_len;
     size_t frame_len;
     time_t deadline;
+    uint64_t started_ms = policy_now_ms();
 
     if (pipesix_random_bytes(cnonce, sizeof(cnonce)) != 0) {
         log_error("Cannot generate a handshake nonce: %s", strerror(errno));
@@ -270,6 +272,8 @@ static int handshake_once(client_context_t *ctx, int timeout_ms)
                              ctx->tx_key, ctx->rx_key);
 
         stats_add_handshake(&ctx->stats);
+        stats_add_handshake_latency(&ctx->stats,
+                                    policy_now_ms() - started_ms);
         log_info("Handshake completed as client '%s'",
                  ctx->config->client_id);
         audit_event("handshake", ctx->config->client_id, "",
@@ -993,7 +997,7 @@ static int client_control_handler(const char *request, char *reply,
         char tun_name_esc[256];
         char tun_addr_esc[256];
         char remote_esc[512];
-        char stats_json[768];
+        char stats_json[1024];
         char quota_json[192];
         int n;
 
@@ -1174,6 +1178,27 @@ static int client_api_json(const char *path, char *out, size_t out_size,
     return 0;
 }
 
+/*
+ * Undo the routes and resolver settings installed by client_start().
+ * Best effort: after dropping privileges the kernel may refuse changes,
+ * which is logged rather than treated as fatal.
+ */
+static void client_netconf_cleanup(const pipesix_config_t *config,
+                                   const char *ifname, int routes, int dns)
+{
+    if (dns) {
+        if (netconf_dns_clear(ifname) != 0) {
+            log_warn("Could not revert DNS settings on '%s'", ifname);
+        }
+    }
+    if (routes) {
+        if (netconf_routes_del(ifname, config->route_include) != 0) {
+            log_warn("Could not remove automatic IPv6 routes on '%s'",
+                     ifname);
+        }
+    }
+}
+
 int client_start(pipesix_config_t *config)
 {
     tun_device_t tun;
@@ -1181,6 +1206,8 @@ int client_start(pipesix_config_t *config)
     pthread_t forward_thread;
     pthread_t reverse_thread;
     int workers_running = 0;
+    int routes_applied = 0;
+    int dns_applied = 0;
 
     tun_init(&tun);
 
@@ -1242,6 +1269,29 @@ int client_start(pipesix_config_t *config)
     reset_session(&ctx);
 
     /*
+     * Route and DNS changes also need the privileges the TUN device
+     * needed, so install them before dropping root. A failure is not
+     * fatal: the operator may manage routes with route-up.sh instead.
+     */
+    if (config->route_auto) {
+        if (netconf_routes_add(tun.name, config->route_include) == 0) {
+            routes_applied = 1;
+            log_info("Automatic IPv6 route(s) added through '%s'", tun.name);
+        } else {
+            log_warn("Automatic IPv6 route setup failed; continuing "
+                     "without it");
+        }
+    }
+    if (config->dns_auto) {
+        if (netconf_dns_set(tun.name, config->dns_servers) == 0) {
+            dns_applied = 1;
+            log_info("Automatic DNS configured for '%s'", tun.name);
+        } else {
+            log_warn("Automatic DNS setup failed; continuing without it");
+        }
+    }
+
+    /*
      * Creating the TUN device and binding the socket needed root; the
      * tunnel itself does not. Drop before the handshake so no packet or
      * credential is processed with elevated privileges.
@@ -1250,6 +1300,7 @@ int client_start(pipesix_config_t *config)
         log_error("Cannot drop privileges to user '%s' group '%s': %s",
                   config->user, config->group, strerror(errno));
         psix_close(ctx.udp_fd);
+        client_netconf_cleanup(config, tun.name, routes_applied, dns_applied);
         tun_close(&tun);
         return -1;
     }
@@ -1262,12 +1313,14 @@ int client_start(pipesix_config_t *config)
     if (handshake(&ctx) != 0) {
         log_info("Shutdown requested before the handshake completed");
         psix_close(ctx.udp_fd);
+        client_netconf_cleanup(config, tun.name, routes_applied, dns_applied);
         tun_close(&tun);
         return 0;
     }
 
     if (start_workers(&ctx, &forward_thread, &reverse_thread) != 0) {
         psix_close(ctx.udp_fd);
+        client_netconf_cleanup(config, tun.name, routes_applied, dns_applied);
         tun_close(&tun);
         return -1;
     }
@@ -1414,6 +1467,7 @@ int client_start(pipesix_config_t *config)
                     metrics_stop();
                     control_stop();
                     psix_close(ctx.udp_fd);
+                    client_netconf_cleanup(config, tun.name, routes_applied, dns_applied);
                     tun_close(&tun);
                     return -1;
                 }
@@ -1455,6 +1509,7 @@ int client_start(pipesix_config_t *config)
                             metrics_stop();
                             control_stop();
                             psix_close(ctx.udp_fd);
+                            client_netconf_cleanup(config, tun.name, routes_applied, dns_applied);
                             tun_close(&tun);
                             return -1;
                         }
@@ -1471,6 +1526,7 @@ int client_start(pipesix_config_t *config)
                             metrics_stop();
                             control_stop();
                             psix_close(ctx.udp_fd);
+                            client_netconf_cleanup(config, tun.name, routes_applied, dns_applied);
                             tun_close(&tun);
                             return -1;
                         }
@@ -1508,6 +1564,7 @@ int client_start(pipesix_config_t *config)
                     metrics_stop();
                     control_stop();
                     psix_close(ctx.udp_fd);
+                    client_netconf_cleanup(config, tun.name, routes_applied, dns_applied);
                     tun_close(&tun);
                     return -1;
                 }
@@ -1545,6 +1602,7 @@ int client_start(pipesix_config_t *config)
                     metrics_stop();
                     control_stop();
                     psix_close(ctx.udp_fd);
+                    client_netconf_cleanup(config, tun.name, routes_applied, dns_applied);
                     tun_close(&tun);
                     return -1;
                 }
@@ -1580,6 +1638,7 @@ int client_start(pipesix_config_t *config)
                     metrics_stop();
                     control_stop();
                     psix_close(ctx.udp_fd);
+                    client_netconf_cleanup(config, tun.name, routes_applied, dns_applied);
                     tun_close(&tun);
                     return -1;
                 }
@@ -1619,6 +1678,7 @@ int client_start(pipesix_config_t *config)
         log_info("UDP socket closed");
     }
 
+    client_netconf_cleanup(config, tun.name, routes_applied, dns_applied);
     tun_close(&tun);
     stats_dump(&ctx.stats, "client");
 
