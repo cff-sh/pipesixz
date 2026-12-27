@@ -25,7 +25,6 @@
 
 #define ADMIN_MAX_GROUPS 128
 
-static int s_configured;
 static int s_invalid;
 static int s_have_access;
 static int s_have_admin;
@@ -93,7 +92,6 @@ static int uid_in_group(unsigned long uid, unsigned long gid)
 int admin_configure(const char *access_group, const char *admin_group,
                     const char *operator_group)
 {
-    s_configured = 1;
     s_invalid = 0;
     s_have_access = 0;
     s_have_admin = 0;
